@@ -596,7 +596,8 @@ def _fmt(x):
 POP_BITS = 40.0
 
 
-def converges(observations, *, min_dims=3, rtol=0.02, atol=0.05) -> dict:
+def converges(observations, *, min_dims=3, rtol=0.02, atol=0.05,
+              noise_floor=None) -> dict:
     """Is the reported margin converging in dim, or drifting (a finite-size artefact)?
 
     §7 G2 wants dim = 20/40/80/160 to converge. Two honest outcomes exist:
@@ -648,7 +649,10 @@ def converges(observations, *, min_dims=3, rtol=0.02, atol=0.05) -> dict:
     # a difference of two ~thousands-of-bits numbers divided by the dimension,
     # so a step smaller than ~POP_BITS/dim is float-knife-edge noise and proves
     # convergence (floor) but does not prove divergence robustness (envelope).
-    floor = POP_BITS / float(max(dims)) if dims else 0.0
+    # noise_floor=None -> the float64 knife-edge estimate for margins measured by
+    # score(); analytic determinants have no cancellation and pass their own.
+    floor = (noise_floor if noise_floor is not None
+             else (POP_BITS / float(max(dims)) if dims else 0.0))
     ratio_val = ratio[-1] if ratio else None
     non_increasing = all(b <= a * (1 + 1e-9) for a, b in zip(ratio, ratio[1:]))
     # "the step is a small fraction of the value" is scale-free; the RATIOS
@@ -730,17 +734,22 @@ def converges(observations, *, min_dims=3, rtol=0.02, atol=0.05) -> dict:
     return res
 
 
-def gate2(dim_sweep, observations=None, *, min_dims=3, rtol=0.02, atol=0.05) -> dict:
-    """G2 for a recorded sweep.
+def gate2(dim_sweep, observations=None, *, min_dims=3, rtol=0.02, atol=0.05,
+          gate2_mode="real", noise_floor=None) -> dict:
+    """G2 for a recorded sweep (real-run mode: margins measured by score()).
 
     The verdict comes from the underlying (dim, margin) observations, not from
     the dimension list alone: dim_sweep=[20,40,80] with no margins is not
     evidence. `dim_sweep` is echoed back for the record; `observations` defaults
     to every (dim, margin) pair the sweep produced.
     """
+    if gate2_mode not in ("real", "asymptotic"):
+        raise ValueError("gate2_mode must be 'real' or 'asymptotic', got {!r}"
+                         .format(gate2_mode))
     dim_sweep = list(dim_sweep or [])
     obs = list(observations or [])
-    conv = converges(obs, min_dims=min_dims, rtol=rtol, atol=atol)
+    conv = converges(obs, min_dims=min_dims, rtol=rtol, atol=atol,
+                     noise_floor=noise_floor)
     errors = []
     if not dim_sweep:
         errors.append("no dim_sweep recorded")
@@ -752,6 +761,11 @@ def gate2(dim_sweep, observations=None, *, min_dims=3, rtol=0.02, atol=0.05) -> 
                       dim_sweep, observed))
     conv["errors"] = errors
     conv["ok"] = bool(conv["converged"] and not errors)
+    conv["mode"] = gate2_mode
+    conv["evidence_caveat"] = evidence_caveat(dim_sweep)
+    if gate2_mode == "asymptotic":
+        conv["note"] = ("analytic determinant: proves the HH condition converges "
+                        "in m, NOT that LLL recovers a root (needs G3)")
     return conv
 
 
@@ -864,3 +878,82 @@ def _selftest():
 
 if __name__ == '__main__':
     _selftest()
+
+
+# --------------------------------------------------------------------------- #
+# G2, asymptotic mode: judge convergence on the analytic determinant
+# --------------------------------------------------------------------------- #
+
+#: Below this dimension a sweep can only rule out divergence -- it never proves
+#: the bound. The sentence below is the one the lead put into the construction
+#: doc; it is emitted verbatim in every G2 result so no report can quietly
+#: present a small-dim sweep as population evidence.
+POPULATION_DIM = 80
+EVIDENCE_CAVEAT = (
+    "dim < 80 的扫描不构成 population 证据，只能排除发散。"
+    " (a sweep below dim 80 is not population evidence; it can only rule out "
+    "divergence)")
+
+
+def evidence_caveat(dims) -> str:
+    """The mandatory sentence plus the verdict on whether it applies here."""
+    dims = [int(d) for d in (dims or [])]
+    below = [d for d in dims if d < POPULATION_DIM]
+    if not dims:
+        return EVIDENCE_CAVEAT
+    if below:
+        return (EVIDENCE_CAVEAT + " max dim = {}, so this sweep is BELOW the "
+                "population threshold".format(max(dims)))
+    return (EVIDENCE_CAVEAT + " max dim = {} >= 80: the caveat no longer "
+            "applies on dimension grounds (algebraic independence is still an "
+            "assumption, docs §5).".format(max(dims)))
+
+
+def asymptotic_observations(*, log2N, log2e, delta, m_range=None, t_of=None,
+                            margin_of=None) -> list:
+    """[(dim, margin)] from the analytic BD determinant, for a sweep over m.
+
+    Uses `bd_det` (triangular basis -> product of pivots), which is fast enough
+    to push m to 20 where the real LLL run is minutes per point. This measures the
+    *asymptotic* HH condition: it says what the determinant implies in the limit,
+    not that LLL actually found a short vector.
+
+    t_of(m) defaults to the standard tau = 0.215 in t = tau*m (the optimum of the
+    canonical family, see the construction doc); margin_of(m, t) defaults to
+    bd_det.margin.
+    """
+    import bd_det as _bd
+
+    m_range = list(m_range) if m_range is not None else list(range(2, 21))
+    if t_of is None:
+        def t_of(m):
+            return max(0, int(round(0.215 * m)))
+    margin_of = margin_of or _bd.margin
+    obs = []
+    for m in m_range:
+        t = t_of(m)
+        obs.append((_bd.dim(m, t), margin_of(log2N, log2e, delta, m, t)))
+    return obs
+
+
+def gate2_asymptotic(dim_sweep, observations=None, **kwargs) -> dict:
+    """G2 judged on the analytic determinant over m = 2..20.
+
+    Same criteria as the real-run gate (sign stability over the tail, then
+    |margin| ratio r < 1 and non-increasing across the WHOLE sweep), with the
+    noise floor supplied by the caller: an analytic determinant has no float
+    cancellation, so the floor is the caller's tolerance (atol), not
+    POP_BITS/dim.
+
+    WARNING: passing this gate means "the analytic determinant converges", not
+    "the attack works". G3 is still required, and the dim<80 caveat still
+    applies to the reported dimension range.
+    """
+    kwargs.setdefault("noise_floor", kwargs.get("atol", 0.05))
+    conv = gate2(dim_sweep, observations, **kwargs)
+    conv["mode"] = "asymptotic"
+    conv["evidence_caveat"] = evidence_caveat(dim_sweep)
+    conv["ok"] = bool(conv["ok"] and not conv.get("errors"))
+    conv["note"] = ("analytic determinant: proves the HH condition converges in "
+                    "m, NOT that LLL recovers a root (needs G3)")
+    return conv

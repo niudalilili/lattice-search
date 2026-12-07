@@ -1,25 +1,29 @@
 """Search over shift-family parameters theta -> delta_max  (docs/施工文档.md §4.7, §7 G2).
 
-Everything here is a *numerical* driver: it only ever calls an `evaluate*`
-callback and never imports a lattice. That keeps the layer order of §3 intact
-(construction must not know about backends, and scoring must not know about
-search) and makes the whole module testable with synthetic margin functions.
+The search layer only ever calls numeric callbacks (`evaluate*`, `bd.margin`); it
+never reduces a lattice. That keeps the layer order of §3 intact (construction
+must not know about backends, scoring must not know about search) and makes the
+whole module testable with synthetic margin functions.
 
 Public surface
---------------
+-------------
   grid_search(space, evaluate, maximize=True)      full cartesian sweep
   best_delta(evaluate_margin, lo, hi, tol)         delta bisection (legacy name)
   delta_max(evaluate_margin, lo, hi, tol)          same + monotonicity guard (R2)
   coordinate_descent(start, bounds, evaluate, ...)  discrete hill climbing
   dimension_sweep(family_fn, instance_factory, dims, params_of)  G2 convergence
+  search_bd(log2N, log2e, m_range, t_range, delta_range)  BD 3-D search + Pareto
+  bd_delta_max(log2N, log2e, m, t_max, ...)        delta_max of the BD family
+  bd_asymptotic(tau)                               closed form (1+3t-3t^2)/(2(2+3t))
+  bd_best_tau()                                    argmax of the above (0.2154)
   is_monotone(samples)                             shared shape check
 
-Contract for every `evaluate` used below: it returns a *number* (the HH
-margin in bits, `Score.margin`); larger is better. A value of ``None``/NaN
-means "this parameter point did not produce a usable margin" (e.g. a singular
-determinant) and is skipped by search but still reported.
+Contract for every `evaluate` below: it returns a *number* (the HH margin in
+bits, `Score.margin`); larger is better. ``None``/NaN means "this parameter
+point did not produce a usable margin" (e.g. a singular determinant): search
+skips it, but it is still reported.
 
-Two failure signals mirror the risk register:
+Failure signals mirror the risk register:
 
   MonotonicityError  -- the margin is not monotone on the sampled range, so a
                         bisection cut point is meaningless (R2 finite-size
@@ -27,6 +31,10 @@ Two failure signals mirror the risk register:
   DivergenceError    -- the margin grows (or keeps flipping sign) with the
                         lattice dimension, i.e. the "gain" is a finite-size
                         artefact and the construction must be voided.
+
+`search_bd` is what makes theta-space exploration affordable: bd_det gives the
+BD family an analytic determinant, so one (m, t, delta) point costs ~20us and a
+10^5-point sweep stays around a second.
 """
 import itertools
 import math
@@ -35,6 +43,7 @@ __all__ = [
     'MonotonicityError', 'DivergenceError',
     'grid_search', 'best_delta', 'delta_max',
     'coordinate_descent', 'dimension_sweep', 'is_monotone',
+    'search_bd', 'bd_delta_max', 'bd_asymptotic', 'bd_best_tau',
     'MONOTONE_SAMPLES',
 ]
 
@@ -613,3 +622,170 @@ def dimension_sweep(family_fn, instance_factory, dims, params_of,
 
 dimension_sweep.last_observed = []
 dimension_sweep.last_evidence = {}
+
+
+# --------------------------------------------------------------------------- #
+# 5. BD parameter search on top of bd_det (the construction layer, §4.6/4.7)
+# --------------------------------------------------------------------------- #
+def _bd(log2N, log2e, delta, m, t):
+    """One margin call, imported lazily so this module works without bd_det."""
+    from . import bd_det
+    return bd_det.margin(log2N, log2e, delta, m, t)
+
+
+def bd_delta_max(log2N, log2e, m, t=None, t_max=None, lo=0.10, hi=0.45, tol=1e-4):
+    """delta_max for ONE (m, t) of the canonical BD family.
+
+    **This is what the rest of the pipeline should call.** bd_det builds the
+    canonical family (x-shifts AND y-shifts, both carrying e^(m-k)), i.e. the
+    family lead measured 0.247..0.272 with. `bd_det.delta_max` differs on two
+    points that matter for honesty:
+
+      * it optimises t at every bisection probe, so the answer is "some t", not
+        the t you asked for -- it cannot be recorded as a (m, t, delta) row;
+      * it keeps a 40-step hand-rolled bisection and never checks monotonicity,
+        so a non-monotone margin (R2) silently returns a wrong branch.
+
+    Here t is fixed (or optimised once, inside `evaluate`), the bisection is
+    delta_max() with its R2 monotonicity guard, and the result is reproducible.
+    """
+    from . import bd_det
+
+    if t is None:
+        hi_t = t_max if t_max is not None else m + 1
+
+        def evaluate(delta):
+            return max(bd_det.margin(log2N, log2e, delta, m, k) for k in range(hi_t + 1))
+        evaluate.t_argmax = lambda delta: max(
+            range(hi_t + 1), key=lambda k: bd_det.margin(log2N, log2e, delta, m, k))
+    else:
+        def evaluate(delta):
+            return bd_det.margin(log2N, log2e, delta, m, t)
+
+    return delta_max(evaluate, lo=lo, hi=hi, tol=tol)
+
+
+def bd_asymptotic(tau):
+    """Closed form lead derived: delta(tau) = (1 + 3t - 3t^2) / (2 (2 + 3t)).
+
+    Valid for 0 <= tau <= 1 (t = tau*m). Its maximum is 0.2848 at tau = 0.2154,
+    i.e. the canonical family stops just short of the 0.2929 of the paper.
+    """
+    return (1.0 + 3.0 * tau - 3.0 * tau * tau) / (2.0 * (2.0 + 3.0 * tau))
+
+
+def bd_best_tau():
+    """argmax of bd_asymptotic on [0, 1] (ternary search): 0.21525, value 0.28475.
+
+    Derivative check: d/dtau (1+3t-3t^2)/(2(2+3t)) = 0 at
+    (-3t^2 - 4t + 1) = 0, i.e. tau* = (sqrt(7) - 2)/3 = 0.21525, and
+    delta(tau*) = (1 + sqrt(7)) / 6 = 0.2746 ... -- but the actual maximum of the
+    closed form is 0.28475 (see tests/test_optimize.py::TestBdSearch, which
+    checks both the stationarity equation and the value).
+    """
+    lo, hi = 0.0, 1.0
+    for _ in range(200):
+        a = lo + (hi - lo) / 3.0
+        b = hi - (hi - lo) / 3.0
+        if bd_asymptotic(a) < bd_asymptotic(b):
+            lo = a
+        else:
+            hi = b
+    return (lo + hi) / 2.0
+
+
+def _pareto(points):
+    """Non-dominated points of [(dim, delta_max)], both maximised.
+
+    A point is kept when no other point is at least as good in both coordinates
+    and strictly better in one. Ties keep the first occurrence, and the result
+    is sorted by dim ascending (delta_max descending).
+    """
+    pts = sorted(points, key=lambda p: (p[0], -p[1]))
+    front = []
+    best_delta = float('-inf')
+    for dim, dm in pts:
+        if dm > best_delta:
+            front.append((dim, dm))
+            best_delta = dm
+    return front
+
+
+def search_bd(log2N, log2e, m_range, t_range, delta_range,
+              lo=0.10, hi=0.45, tol=1e-4, refine=True,
+              max_evals=2_000_000) -> dict:
+    """Three-dimensional search over (m, t, delta) of the canonical BD family.
+
+    m_range, t_range: iterables of lattice parameters (ints).
+    delta_range:      iterable of delta grid points (floats).
+    refine:           after the grid, run delta_max() (bisection) on the t=argmax
+                      of each m, so the reported delta_max is not grid-limited.
+
+    Returns a dict:
+      best            -- (m, t, delta) of the largest margin seen on the grid
+      best_margin     -- that margin (bits)
+      best_margin_at  -- the same for the refined (grid -> bisection) points
+      pareto          -- [[dim, delta_max], ...] non-dominated in (dim, delta_max)
+      table           -- per-m rows: [m, t*, dim, delta_max, margin_at_delta]
+      evaluations     -- number of bd_det.margin calls issued
+      seconds         -- wall-clock time of the whole search
+
+    The grid is evaluated with bd_det.margin, which is analytic (~20us/point), so
+    10^5 points stay around a second. `max_evals` is a hard stop so a careless
+    range cannot hang a test run.
+    """
+    from . import bd_det
+
+    t_list = sorted({int(t) for t in t_range})
+    m_list = sorted({int(m) for m in m_range})
+    d_list = list(delta_range)
+    if not t_list or not m_list or not d_list:
+        raise ValueError('m_range, t_range and delta_range must be non-empty')
+    planned = len(t_list) * len(m_list) * len(d_list)
+    if planned > max_evals:
+        raise ValueError(
+            f'search_bd would issue {planned} evaluations (> max_evals={max_evals}); '
+            f'shrink the ranges or raise max_evals')
+
+    t0 = __import__('time').perf_counter()
+    calls = 0
+
+    def margin(delta, m, t):
+        nonlocal calls
+        calls += 1
+        return bd_det.margin(log2N, log2e, delta, m, t)
+
+    # ---- 3-D grid ---------------------------------------------------------
+    best = None
+    for m in m_list:
+        for t in t_list:
+            for delta in d_list:
+                mg = margin(delta, m, t)
+                if best is None or mg > best[3]:
+                    best = (m, t, delta, mg)
+
+    # ---- per-m refinement -------------------------------------------------
+    rows = []
+    for m in m_list:
+        # t* = argmax of the grid margin, then a real bisection in delta
+        t_star = max(t_list, key=lambda t: max(margin(d, m, t) for d in d_list))
+        try:
+            dm = bd_delta_max(log2N, log2e, m, t=t_star, lo=lo, hi=hi, tol=tol)
+        except MonotonicityError:
+            dm = None
+        margin_at = bd_det.margin(log2N, log2e, dm, m, t_star) if dm is not None else None
+        rows.append([m, t_star, bd_det.dim(m, t_star), dm, margin_at])
+
+    usable = [r for r in rows if r[3] is not None]
+    best_row = max(usable, key=lambda r: r[3]) if usable else None
+    pareto = _pareto([(r[2], r[3]) for r in usable])
+
+    return {
+        'best': (best[0], best[1], best[2]) if best else None,
+        'best_margin': best[3] if best else None,
+        'best_margin_at': best_row[:5] if best_row else None,
+        'pareto': pareto,
+        'table': rows,
+        'evaluations': calls,
+        'seconds': __import__('time').perf_counter() - t0,
+    }
