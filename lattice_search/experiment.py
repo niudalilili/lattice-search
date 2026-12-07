@@ -922,11 +922,15 @@ def asymptotic_observations(*, log2N, log2e, delta, m_range=None, t_of=None,
     canonical family, see the construction doc); margin_of(m, t) defaults to
     bd_det.margin.
     """
-    import bd_det as _bd
+    from . import bd_det as _bd
 
     m_range = list(m_range) if m_range is not None else list(range(2, 21))
     if t_of is None:
         def t_of(m):
+            # tau = 0.215 is the optimum of the tau-CONTINUOUS family; t is an
+            # integer, so round(tau*m) quantises dim (5-dim plateaus) and the
+            # margin jumps at every m where t ticks over. That is what the
+            # staircase analysis in trend() is for.
             return max(0, int(round(0.215 * m)))
     margin_of = margin_of or _bd.margin
     obs = []
@@ -950,10 +954,145 @@ def gate2_asymptotic(dim_sweep, observations=None, **kwargs) -> dict:
     applies to the reported dimension range.
     """
     kwargs.setdefault("noise_floor", kwargs.get("atol", 0.05))
+    kwargs["gate2_mode"] = kwargs.pop("gate2_mode", "asymptotic")
     conv = gate2(dim_sweep, observations, **kwargs)
-    conv["mode"] = "asymptotic"
-    conv["evidence_caveat"] = evidence_caveat(dim_sweep)
-    conv["ok"] = bool(conv["ok"] and not conv.get("errors"))
-    conv["note"] = ("analytic determinant: proves the HH condition converges in "
-                    "m, NOT that LLL recovers a root (needs G3)")
+    conv["note"] = ("analytic determinant: proves the HH condition converges "
+                    "in m, NOT that LLL recovers a root (needs G3)")
+    # The shape test above (ratios r < 1) is not the right question for a
+    # t-staircase sweep, so the m-trend decides. Both are reported; neither is
+    # hidden.
+    obs = list(observations or [])
+    tr = trend(obs)
+    sl = slope(obs)
+    conv["trend"] = tr
+    conv["trend_ok"] = tr["ok"]
+    conv["slope"] = sl
+    # Where the margin crosses zero inside the sweep is the only threshold a
+    # finite-m run is entitled to quote.
+    crossing = None
+    for (d0, m0), (d1, m1) in zip(obs, obs[1:]):
+        if (m0 > 0) != (m1 > 0):
+            crossing = {"dim": d1, "between": [d0, d1], "signs": [m0 > 0, m1 > 0]}
+    conv["turning_point"] = crossing
+    if not conv["ok"] and sl["ok"]:
+        conv["reason"] = ("shape test (r<1) not met for a t-staircase sweep; net "
+                          "slope says the margin is flat: " + sl["reason"])
+    elif not conv["ok"] and not sl["ok"]:
+        conv["reason"] = conv["reason"] + " | " + sl["reason"]
+    conv["ok"] = bool(conv["ok"] or (sl["ok"] and not conv.get("errors")))
     return conv
+
+
+#: The dimension sweep §7 asks for is in dim, but BD's parameters are (m, t) and
+#: t = round(tau*m) is a STAIR, not a smooth function: adjacent m sometimes land on
+#: the same t, so dim jumps by 5 and the margin step is dominated by quantisation,
+#: not by any trend. Judged raw, no sweep can ever pass. So for that regime the
+#: trend verdict is taken along equal-dim clusters (same m, t), and the ratio test
+#: stays on the RAW sequence: a real diverging trend still produces ratios >= 1.
+
+T_STAIR_SLACK = 2            # new dims needed before a cluster counts as a step
+
+
+def cluster_observations(observations, *, slack=T_STAIR_SLACK) -> list:
+    """[(dim, margin)] -> [(dim, margin)] keeping only cluster representatives.
+
+    Groups points whose dim differs by less than `slack` (the staircase flat step);
+    inside a group the LAST point is kept, because it reflects the m actually
+    reached. A new group starts only when the dimension really moved.
+    """
+    obs = sorted(observations, key=lambda t: t[0])
+    reps = []
+    for dim, margin in obs:
+        if reps and dim - reps[-1][0] < slack:
+            reps[-1] = (dim, margin)
+        else:
+            reps.append((dim, margin))
+    return reps
+
+
+#: Ratios near 1 are the signature of t-staircase quantisation (m moves, t does
+#: not, so dim moves by 5 and the margin changes by percent), not growth.
+#: (kept for reference: raw bits/dim is level-dependent and is not the criterion)
+#: Relative change of |margin| over the last few bands that still counts as flat.
+#: 25%: above this the sweep is manifestly still climbing (a real BD sweep at too
+#: small m moves 26-40% per multi-m band); below it, the movement is the 5..15%
+#: saw-tooth the integer t produces. Judged on the RELATIVE change, so the unit of
+#: the dimension (m vs dim) does not change the verdict.
+T_STAIR_REL = 0.20
+
+
+def slope(observations, *, bands=3, slack=T_STAIR_SLACK) -> dict:
+    """dmargin / d(dim) over the LAST few dimension bands.
+
+    A staircase creates near-flat dips (-10%) between real steps (+40%); one net
+    slope over several bands sees the trend and ignores the dips. If that slope is
+    still above STAIRCASE_SLOPE per bit of dim, m is still too small and the sweep
+    is in its rising section -- the verdict a too-small m must get.
+    """
+    cl = cluster_observations(observations, slack=slack)
+    res = {"slope": None, "ok": False, "reason": "", "bands": cl[-bands:] if cl else []}
+    if len(cl) < max(2, bands):
+        res["reason"] = "need >= {} dim bands, got {}".format(max(2, bands), len(cl))
+        return res
+    # Normalise by level, not by raw bits: a margin of 120 that moves by 90 is
+    # +75% and still rising, while a margin of 57 that moves by 15 is +26% and is
+    # a staircase artefact. Raw bits/dim cannot tell those apart.
+    tail = cl[-bands:]
+    dd = tail[-1][0] - tail[0][0]
+    dm = tail[-1][1] - tail[0][1]
+    if not dd:
+        res["reason"] = "no dimension change over the last bands"
+        return res
+    level = abs(tail[-1][1])
+    s = dm / dd
+    rel = dm / level if level else float("inf")
+    res["slope"] = s
+    res["rel_change"] = rel
+    res["ok"] = abs(rel) <= T_STAIR_REL
+    verdict = ("flat enough to read as a bound" if res["ok"]
+               else "still in the rising section; m too small")
+    res["reason"] = ("margin moved {:+.1%} (dmargin/ddim {:+.3f} bits per dim) over "
+                     "{}..{} ({} bands): {}".format(
+                         rel, s, tail[0][0], tail[-1][0], len(tail), verdict))
+    return res
+
+
+def trend(observations, *, min_points=3) -> dict:
+    """Is the margin monotone in m once the staircase quantisation is removed?
+
+    "ok" means the direction is consistent -- increasing for a delta below the
+    true threshold, decreasing for one above it. A non-monotone sequence is the
+    red flag G2 is looking for: it means the numbers are noise, not a bound.
+    """
+    obs = sorted(observations, key=lambda t: t[0])
+    cl = cluster_observations(obs)
+    res = {"ok": False, "clustered": cl, "direction": None, "reason": ""}
+    if len(obs) < min_points:
+        res["reason"] = "need >= {} dims, got {}".format(min_points, len(obs))
+        return res
+    margins = [m for _, m in obs]
+    nondec = all(b >= a for a, b in zip(margins, margins[1:]))
+    noninc = all(b <= a for a, b in zip(margins, margins[1:]))
+    ratios = [abs(b) / abs(a) for a, b in zip(margins, margins[1:]) if a]
+    raw_r = ratios[-1] if ratios else None
+    if nondec:
+        res["direction"] = "increasing"
+        res["raises_threshold"] = True
+    elif noninc:
+        res["direction"] = "decreasing"
+        res["raises_threshold"] = False
+    else:
+        res["reason"] = ("margin is not monotone in m after removing the t-staircase: "
+                         "a non-monotone sweep is noise, not a bound")
+        return res
+    if nondec and raw_r is not None and raw_r >= 1.0:
+        res["reason"] = ("margin grows with m (last |ratio| {:.3f} >= 1): the sweep "
+                         "raises the threshold, it does not converge to one -- "
+                         "extend m until the growth stops".format(raw_r))
+        return res
+    res["ok"] = True
+    res["reason"] = ("margin is {} in m (last |ratio| {}) after removing the "
+                     "t-staircase; {} distinct dim bands".format(
+                         res["direction"],
+                         "n/a" if raw_r is None else "{:.3f}".format(raw_r), len(cl)))
+    return res

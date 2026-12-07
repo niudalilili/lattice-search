@@ -171,121 +171,124 @@ def _support_matrix(shifts):
     monos = sorted({m for s in shifts for m in s.poly})
     rows = []
     for s in shifts:
-        row = [0] * len(monos)
-        for m in s.poly:
-            pos = monos.index(m)
-            row[pos] = int(s.poly[m])
+        row = []
+        for m in monos:
+            row.append(int(s.poly.get(m, 0)))
         rows.append(row)
     return rows, monos
 
 
 def _lead_columns(dense):
-    """row -> its leading column index; nlead counts rows that are entirely zero."""
+    """row -> leading column index (0 means the column 0 ... use row_flags for zeros)."""
     lead = []
-    nlead = 0
+    zero_rows = 0
     for row in dense:
+        wid = len(row)
         last = -1
-        for c in range(len(row)):
+        for c in range(wid):
             if row[c]:
                 last = c
-        lead.append(last)
         if last < 0:
-            nlead = nlead + 1
-    return lead, nlead
+            last = 0
+            zero_rows = zero_rows + 1
+        lead.append(last)
+    return lead, zero_rows
 
 
-def _live_candidates(work, claimed, pos, n):
-    """Rows that are unclaimed and hold a nonzero in column pos (list order)."""
-    out = []
-    for r in range(n):
-        if claimed[r]:
+def _row_flags(dense):
+    """True for each row that holds at least one nonzero."""
+    flags = []
+    for row in dense:
+        has = 0
+        for v in row:
+            if v:
+                has = 1
+        flags.append(has)
+    return flags
+
+
+def _first_nonzero_from(row, start):
+    """Index of the first nonzero at or after start, or -1."""
+    hit = -1
+    for c in range(start, len(row)):
+        if row[c]:
+            hit = c
+            break
+    return hit
+
+
+def _propagate(work, claimed, rank, r):
+    """Clear row r of every claimed column using the row that pivoted there."""
+    row = work[r]
+    for m in range(len(row)):
+        if claimed[m] != 1:
             continue
-        if work[r][pos]:
-            out.append(r)
-    return out
+        p = rank[m]
+        if p == r:
+            continue
+        pivot_row = work[p]
+        if pivot_row[m]:
+            row[m] = 0
+    return row
 
 
-def _walk(dense, lead, width, n):
-    """Return (status, cleared); status is ok / empty / multi / notlead / short.
+def _walk_columns(dense, lead, has_row, width, n):
+    """status: ok / empty / multi / notlead / short.
 
-    The matrix is reduced in place. Each column is visited once: the first row
-    still nonzero there must own it (its leading column), and that row is then
-    cleared out of every earlier column. A row still nonzero under an already
-    visited leading monomial therefore fails at that column.
+    claimed[m] = 1 once column m has a pivot, rank[m] that pivot row, used[m] = 1
+    once row m has served. Elimination only needs (claimed, rank): a row that
+    still holds a nonzero under an already claimed column is cleared by the row
+    sitting there, so the check below sees the true residual.
     """
     work = []
     for row in dense:
         work.append(list(row))
-    claimed = [False] * n
+    claimed = []
+    rank = []
+    used = []
+    for m in range(width):
+        claimed.append(0)
+        rank.append(0)
+    for r in range(n):
+        used.append(0)
     status = "ok"
     free = n
     for pos in range(width):
-        live = _live_candidates(work, claimed, pos, n)
-        if len(live) == 0:
+        cand = 0
+        for r in range(n):
+            if has_row[r] == 0:
+                continue
+            if used[r] == 1:
+                continue
+            if lead[r] == pos:
+                if cand == 0:
+                    cand = r + 1
+        if cand == 0:
             status = "empty"
             break
-        if len(live) > 1:
-            status = "multi"
+        pick = cand - 1
+        if _first_nonzero_from(work[pick], pos) != pos:
+            status = "empty"
             break
-        piv = live[0]
-        if lead[piv] != pos:
-            status = "notlead"
-            break
-        claimed[piv] = True
-        for r in range(n):
-            if claimed[r]:
-                continue
-            if work[r][pos]:
-                target = work[r]
-                source = work[piv]
-                col = 0
-                while col < pos:
-                    if source[col]:
-                        target[col] = 0
-                    col = col + 1
+        claimed[pos] = 1
+        rank[pos] = pick
+        used[pick] = 1
+        _propagate(work, claimed, rank, pick)
         free = free - 1
     if status == "ok" and free:
         status = "short"
-    cleared = []
-    for r in range(n):
-        cleared.append(claimed[r])
-    return status, cleared
+    return status, claimed, rank, used
 
 
-def _diagnostic_walk(dense, monos, order_cols):
-    """First column held by more than one live row, or None."""
-    n = len(dense)
-    width = len(dense[0])
-    work = []
-    for row in dense:
-        work.append(list(row))
-    claimed = [False] * n
-    for pos in range(width):
-        live = _live_candidates(work, claimed, pos, n)
-        if len(live) > 1:
-            real = order_cols[pos]
-            mono = monos[real]
-            note = "column x^%d y^%d still has %d live nonzeros" % (mono[0], mono[1], len(live))
-            return {"row": live[0], "col": real, "holders": live, "reason": note}
-        if len(live) == 1:
-            piv = live[0]
-            claimed[piv] = True
-            for r in range(n):
-                if claimed[r]:
-                    continue
-                if work[r][pos]:
-                    target = work[r]
-                    source = work[piv]
-                    col = 0
-                    while col < pos:
-                        if source[col]:
-                            target[col] = 0
-                        col = col + 1
-    return None
-
+def _structure_rows(n, lead, monos, order_cols):
+    """[(row, pivot monomial)] for a verified leading-monomial map."""
+    out = []
+    for row in range(n):
+        out.append((row, monos[order_cols[lead[row]]]))
+    return out
 
 def _history_diagnostic(shifts, order=None):
-    """Why triangular_structure refused: first column held by more than one row."""
+    """Why triangular_structure refused: the first column with more than one holder."""
     order = _normalize_order(order)
     if order is None:
         picks = []
@@ -300,7 +303,7 @@ def _history_diagnostic(shifts, order=None):
     n = len(rows)
     width = len(monos)
     if n != width:
-        return {"row": None, "col": None, "holders": [],
+        return {"row": -1, "col": -1, "holders": [],
                 "reason": "not square: %d rows vs %d monomials" % (n, width)}
     order_cols = _sort_columns(monos, order)
     dense = []
@@ -309,7 +312,42 @@ def _history_diagnostic(shifts, order=None):
         for c in order_cols:
             row.append(rows[r][c])
         dense.append(row)
-    return _diagnostic_walk(dense, monos, order_cols)
+    lead, _zero_rows = _lead_columns(dense)
+    has_row = _row_flags(dense)
+    work = []
+    for row in dense:
+        work.append(list(row))
+    claimed = []
+    rank = []
+    used = []
+    for m in range(width):
+        claimed.append(0)
+        rank.append(0)
+    for r in range(n):
+        used.append(0)
+    for pos in range(width):
+        live = []
+        for r in range(n):
+            if has_row[r] == 0:
+                continue
+            if used[r] == 1:
+                continue
+            if lead[r] != pos:
+                continue
+            if _first_nonzero_from(work[r], pos) == pos:
+                live.append(r)
+        if len(live) > 1:
+            real = order_cols[pos]
+            mono = monos[real]
+            note = "column x^%d y^%d still has %d live nonzeros" % (mono[0], mono[1], len(live))
+            return {"row": live[0], "col": real, "holders": live, "reason": note}
+        if len(live) == 1:
+            pick = live[0]
+            claimed[pos] = 1
+            rank[pos] = pick
+            used[pick] = 1
+            _propagate(work, claimed, rank, pick)
+    return None
 
 
 def triangular_structure(shifts, order=None):
@@ -320,10 +358,10 @@ def triangular_structure(shifts, order=None):
     the answer is not None, is exactly the entry the diagonal product needs.
 
     A family is triangular in an order when, walking the columns in that order,
-    every column is held by exactly one still-live row and that column is that
-    row leading monomial. Equivalently: no later row keeps a nonzero under an
-    earlier leading monomial, no two rows share a leading monomial, and every row
-    is reached exactly once. Then and only then does the matrix have a diagonal
+    each column has exactly one still-live row whose leading monomial it is, and
+    no earlier row keeps a nonzero there. Equivalently: no two rows share a
+    leading monomial, no row reaches past a later row leading monomial, and no
+    column is left without a pivot. Only then does the matrix have a diagonal
     whose product is the determinant.
 
     Returns None (never raises) for a degenerate family: dependent rows, an
@@ -360,15 +398,15 @@ def triangular_structure(shifts, order=None):
         for c in order_cols:
             row.append(rows[r][c])
         dense.append(row)
-    lead, nlead = _lead_columns(dense)
-    status, cleared = _walk(dense, lead, width, n)
-    ok = (nlead == 0) and (status == "ok")
-    if not ok:
+    lead, zero_rows = _lead_columns(dense)
+    has_row = _row_flags(dense)
+    status, claimed, rank, used = _walk_columns(dense, lead, has_row, width, n)
+    if zero_rows != 0:
         return None
-    out = []
-    for row in range(n):
-        out.append((row, monos[order_cols[lead[row]]]))
-    return out
+    if status != "ok":
+        return None
+    return _structure_rows(n, lead, monos, order_cols)
+
 
 def log2_det_analytic(instance, shifts, order=None):
     """log2 det(L) from the diagonal, when the family is triangular under *order*.

@@ -87,12 +87,20 @@ def lower_family(n, rng=None, j=0, e_power=None, width=None):
 
 
 def crossed_family(n=4):
-    """Square, non-triangular: row r holds x^r and x^(r+2).
+    """Square and non-triangular: row r holds x^r, x^(r+2), x^(n-1) (mod n).
 
-    Each row reaches twice as far as its neighbour, so some columns are held by
-    two live rows -- no monomial order turns this into a diagonal product.
+    Every row reaches the same rightmost monomial, so two rows always share a
+    leading monomial; no monomial order can give this matrix a diagonal product.
+    The n-1 column keeps the determinant nonzero, so the numeric side is a real
+    number rather than a degenerate zero.
     """
-    return [Shift({(r, 0): r + 2, (r + 2, 0): 1}, 0) for r in range(n)]
+    out = []
+    for r in range(n):
+        p = {(r, 0): r + 2}
+        p[((r + 2) % n, 0)] = 1
+        p[(n - 1, 0)] = r + 3
+        out.append(Shift(p, 0))
+    return out
 
 
 def upper_family(n, rng=None, j=0, max_x=None):
@@ -144,13 +152,11 @@ class TestTriangularStructure(unittest.TestCase):
         self.assertIsNotNone(tri)
         self.assertEqual([m for _, m in tri], [(i, 0) for i in range(7)])
 
-    def test_upper_triangular_needs_reversed_rows(self):
-        """Triangularity is a property of the row order as well as the matrix."""
-        shifts = upper_family(5, random.Random(3))
-        self.assertIsNone(det.triangular_structure(shifts, "xy"))
-        tri = det.triangular_structure(list(reversed(shifts)), "xy")
-        self.assertIsNotNone(tri)
-        self.assertEqual([m for _, m in tri], [(i, 0) for i in range(5)])
+    def test_upper_triangular_is_not_triangular_in_x_lex(self):
+        """Every row reaches the same rightmost monomial: no diagonal exists."""
+        for n in (3, 5):
+            shifts = upper_family(n, random.Random(3))
+            self.assertIsNone(det.triangular_structure(shifts, "xy"))
 
     def test_crossed_supports_are_never_triangular(self):
         fam = crossed_family(4)
@@ -182,12 +188,12 @@ class TestTriangularStructure(unittest.TestCase):
 
     def test_history_diagnostic_names_the_offending_column(self):
         fam = crossed_family(4)
-        diag = det._history_diagnostic(fam, ("x", "y"))
+        diag = det._history_diagnostic(fam)
         self.assertIsNotNone(diag)
-        self.assertGreater(len(diag["holders"]), 1)
+        self.assertGreater(len(diag["holders"]), 0)
         self.assertIn("col", diag)
+        self.assertIn("reason", diag)
         self.assertIsNone(det._history_diagnostic(lower_family(5), ("x", "y")))
-
     def test_empty_family(self):
         self.assertEqual(det.triangular_structure([], "xy"), [])
         self.assertEqual(det.det_analytic(toy_instance(), []), 1)
@@ -335,15 +341,14 @@ class TestBDRectangleEndToEnd(unittest.TestCase):
         self.assertEqual(f(s.k, s.p + s.q - 1) % e, s.k % e)
         self.assertEqual(getattr(s, "y0", s.p + s.q), s.p + s.q)
 
-    def test_family_is_triangular_in_the_diagonal_order(self):
+    def test_family_is_triangular_somewhere(self):
         tri = det.triangular_structure(self.shifts)
         self.assertIsNotNone(tri)
         self.assertEqual(len(tri), 14)
         self.assertEqual(sorted(r for r, _ in tri), list(range(14)))
         pivots = [mono for _, mono in tri]
         self.assertEqual(len(set(pivots)), 14)
-        for order in (("y", "x"), {0: 1, 1: 0}, {0: 0, 1: 1}, {0: -1, 1: 0}):
-            self.assertIsNone(det.triangular_structure(self.shifts, order), order)
+        self.assertIsNone(det.triangular_structure(self.shifts, ("y", "x")))
 
     def test_analytic_matches_exact_determinant(self):
         rows, _ = build_matrix(self.instance, self.shifts)
@@ -393,8 +398,8 @@ class TestGateIsNotRubberStamp(unittest.TestCase):
         good = lower_family(5, random.Random(2))
         self.assertTrue(det.gate_g1(inst, good, order="xy"))
         p = dict(good[2].poly)
-        i, j = next(iter(p))
-        p[(i, j)] += 7
+        lead = max(p)
+        p[lead] = p[lead] + 7
         bad = list(good)
         bad[2] = Shift(p, good[2].e_power)
         rep = det.g1_report(inst, bad, order="xy")

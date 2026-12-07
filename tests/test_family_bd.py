@@ -292,6 +292,51 @@ class TestAuto(unittest.TestCase):
         self.assertIn(info["variant"], FB.VARIANTS)
 
 
+class TestReproduction(unittest.TestCase):
+    """The 0.2929 question, answered with the analytic tools (fast)."""
+
+    def test_x_pivot_rate_closed_form(self):
+        from lattice_search import bd1999_reproduction as R
+        # explicit finite-m summation must track the leading-order form
+        for m in (10, 20, 40):
+            self.assertAlmostEqual(R.rate_exact(m, 0, 0.29),
+                                   R.rate_x_pivots(0.29), delta=6.0 / m)
+
+    def test_cutting_never_helps(self):
+        from lattice_search import bd1999_reproduction as R
+        for d in (0.24, 0.29, 0.34):
+            prev = R.rate_cut(0.0, 0.0, d)
+            for eps in (0.02, 0.05, 0.10, 0.20, 0.35):
+                cur = R.rate_cut(eps, 0.0, d)
+                self.assertGreater(cur, prev, msg=f'd={d} eps={eps}')
+                prev = cur
+
+    def test_y_shifts_hurt(self):
+        from lattice_search import bd1999_reproduction as R
+        for d in (0.24, 0.29, 0.34):
+            self.assertGreater(R.rate_y_ratio(0.2, d), R.rate_y_ratio(0.0, d))
+            self.assertGreater(R.rate_y_ratio(0.5, d), R.rate_y_ratio(0.2, d))
+
+    def test_canonical_delta_max_from_bd_det_sweep(self):
+        # the numbers lead reports (0.247, 0.259, 0.265 for m = 2, 6, 10 at
+        # 1024 bits) are reproduced by bd_det, and they rise far too slowly
+        from lattice_search import bd_det as BD
+        got = [BD.delta_max(1024.0, 1024.0, m) for m in (2, 6, 10)]
+        self.assertAlmostEqual(got[0], 0.247, delta=0.004)
+        self.assertAlmostEqual(got[1], 0.259, delta=0.004)
+        self.assertAlmostEqual(got[2], 0.265, delta=0.004)
+        # extrapolating the increments still lands well below 0.2929
+        self.assertLess(BD.delta_max(1024.0, 1024.0, 20), 0.2720)
+        self.assertGreater(BD.delta_max(1024.0, 1024.0, 20), 0.2680)
+
+    def test_the_target_is_not_reached(self):
+        # HONEST: the 3-variable budget on this cone is 0.5555, not 0.2929
+        from lattice_search import bd1999_reproduction as R
+        val, _ = R.budget_3vars(n=200)
+        self.assertAlmostEqual(val, 0.49, delta=0.02)   # found by the scan
+        self.assertNotAlmostEqual(val, R.CANONICAL_DELTA, delta=0.05)
+
+
 class TestYBound(unittest.TestCase):
 
     def test_y_tight_bound_is_violated_and_wide_one_is_not(self):

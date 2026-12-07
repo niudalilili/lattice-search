@@ -472,6 +472,77 @@ class TestResultantBudget(unittest.TestCase):
         self.assertLess(dt, 1.0, 'degree guard must short-circuit the pair')
 
 
+class TestCommonFactorRecovery(unittest.TestCase):
+    """Regression: an LLL basis whose rows are all multiples of one polynomial.
+
+    Real LLL bases routinely return many multiples of a single short
+    polynomial. Every resultant then vanishes identically, so a recovery that
+    only tries pairs returns nothing even though the vectors really do vanish
+    at the root. Measured on 256-bit / delta=0.14 / m=3 / t=0 (dim 10,
+    margin +50.8 bits): 8 short polys, all 28 pairs zero, shared factor
+    -(alpha*x*y - beta*x - alpha)^2.
+
+    The fix (verify._via_common_factor_split + _via_factor_root) reads
+    y0 = (beta+1)/alpha off the shared factor, verified by p*q == N.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        from lattice_search import family_bd
+        cls.family_bd = family_bd
+        cls.inst, cls.secret = instance_mod.gen_rsa(bits=256, delta=0.14, seed=1)
+        cls.shifts = family_bd.gen_bd(cls.inst.N, cls.inst.e, m=3, t=0)
+        cls.rows, cls.monos = build_matrix(cls.inst, cls.shifts)
+        cls.polys, _ = verify._short_polys(cls.inst, cls.rows, cls.monos,
+                                           count=8)
+
+    def test_short_vectors_really_vanish_at_the_root(self):
+        """The lattice and the HH mechanism are right: the polys do vanish."""
+        k, y0 = self.secret.k, self.secret.p + self.secret.q
+        vanish = [verify.check_integer_root(h, k, y0) for h in self.polys[:5]]
+        self.assertTrue(all(vanish), msg='short polys must vanish at (k, p+q)')
+
+    def test_every_pair_resultant_is_singular(self):
+        """Fixture guard: this is exactly the degenerate case under test."""
+        import itertools
+        cnt = 0
+        for a, b in itertools.combinations(range(min(6, len(self.polys))), 2):
+            self.assertEqual(verify.resultant_wrt_x(self.polys[a], self.polys[b]),
+                             [], msg='pair (%d,%d) should be singular' % (a, b))
+            cnt += 1
+        self.assertGreater(cnt, 5)
+
+    def test_recovers_factors_through_common_factor(self):
+        got = verify.recover_factors(self.inst, self.rows, self.monos, count=8)
+        self.assertIsNotNone(got, msg='common-factor split must recover factors')
+        p, q = got
+        self.assertEqual(p * q, self.inst.N)
+        self.assertEqual({p, q}, {self.secret.p, self.secret.q})
+
+    def test_y0_from_alpha_beta_rejects_inexact_division(self):
+        alpha, beta = 7, 100          # (100+1)/7 is not an integer
+        self.assertIsNone(verify._y0_from_alpha_beta(self.inst, alpha, beta))
+        self.assertIsNone(verify._y0_from_alpha_beta(self.inst, 0, 5))
+
+    def test_singular_resultant_returns_empty_list_by_design(self):
+        """Documented contract: singular Sylvester -> [] , never an exception."""
+        h = {(1, 1): 1, (0, 1): -7}
+        self.assertEqual(verify.resultant_wrt_x(h, dict(h)), [])
+        self.assertEqual(verify.resultant_wrt_x(h, _scale(h, 3)), [])
+        self.assertIsNone(verify.resultant_poly_wrt_x(h, dict(h)))
+        # and resultant_wrt_y behaves the same way
+        self.assertEqual(verify.resultant_wrt_y(h, dict(h)), [])
+
+    def test_resultant_wrt_y_agrees_with_wrt_x_on_generic_pairs(self):
+        h1 = {(1, 0): 1, (0, 1): -7}          # x + y - 7
+        h2 = {(2, 0): 1, (0, 0): -2}          # x^2 - 2
+        rx = verify.resultant_wrt_x(h1, h2)
+        ry = verify.resultant_wrt_y(h1, h2)
+        self.assertTrue(rx and ry)
+        # both are non-trivial; the y-elimination gives a polynomial in x
+        self.assertGreaterEqual(len(ry), 1)
+
+
 class TestGate2Helper(unittest.TestCase):
     def test_dimension_sweep_passthrough(self):
         rows = verify.gate2_dimension_sweep(lambda d: -float(d), dims=(20, 40))

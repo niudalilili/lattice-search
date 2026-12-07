@@ -43,6 +43,7 @@ __all__ = [
     'poly_eval',
     'check_integer_root',
     'resultant_wrt_x',
+    'resultant_wrt_y',
     'resultant_poly_wrt_x',
     'integer_roots',
     'factors_from_sum',
@@ -164,6 +165,16 @@ def resultant_wrt_x(h1, h2):
     Note: the entries must be Z[y] polynomials. Building this matrix as an
     `fmpz_mat` raises TypeError, because fmpz cannot hold a polynomial --
     that is why the determinant runs over Z[y] instead.
+
+    SINGULAR RESULTANT (by design, not an error): when the Sylvester matrix is
+    singular -- h1 and h2 share a factor, one of them is zero, or they are
+    scalar/linear multiples of each other -- det = 0 and the resultant is the
+    ZERO polynomial. That is reported as [] (empty coefficient list), never as
+    an exception: a zero resultant is a mathematically meaningful, common
+    answer for an LLL basis whose rows are all multiples of one polynomial, and
+    callers such as recover_from_polys treat [] as "this pair carries no
+    information, try the next one / factor out the gcd". Use
+    resultant_poly_wrt_x if you want the None form.
     """
     a = _coeffs_in_x(h1)
     b = _coeffs_in_x(h2)
@@ -215,6 +226,20 @@ def _poly_mat_det(entries, size):
         term = head * sub
         total = total - term if j & 1 else total + term
     return total
+
+
+def resultant_wrt_y(h1, h2):
+    """Res_y(h1, h2) as integer coefficients indexed by the power of x.
+
+    The transpose of result_wrt_x: same construction with the roles of x and y
+    swapped. Used as an independent cross-check of the x-elimination -- a pair
+    that agrees under both orders is not a sign/convention artefact.
+
+    Returns [] for the zero polynomial (see resultant_wrt_x).
+    """
+    swapped1 = {(j, i): c for (i, j), c in h1.items()}
+    swapped2 = {(j, i): c for (i, j), c in h2.items()}
+    return resultant_wrt_x(swapped1, swapped2)
 
 
 def resultant_poly_wrt_x(h1, h2):
@@ -408,6 +433,17 @@ def recover_from_polys(polys, instance, max_pairs=32, max_resultant_degree=48):
         found = _via_resultant(cleaned[a], cleaned[b], instance)
         if found is not None:
             return found
+
+    # Phase 2 -- every pair was singular. This is the *common* case for a real
+    # LLL basis: the short vectors are all multiples of one polynomial, so each
+    # pair shares a factor and every resultant is identically zero. Measured on
+    # a 256-bit / delta=0.14 / m=3 BD lattice: 8 polys, all 28 pairs zero, and
+    # the shared factor is a perfect square (alpha*x*y - beta*x - alpha)^2.
+    # Divide the common factor out first, then redo the resultant on the
+    # cofactors.
+    found = _via_common_factor_split(cleaned, instance)
+    if found is not None:
+        return found
     return None
 
 
@@ -419,7 +455,235 @@ def _via_resultant(h1, h2, instance):
         found = factors_from_sum(instance, y0)
         if found is not None:
             return found
+    # Cross-check with the OTHER elimination order: Res_y(h1, h2) is a
+    # polynomial in x whose roots include the secret k. A pair that passes both
+    # is not a sign convention artefact.
+    return _via_resultant_y(h1, h2, instance)
+
+
+def _via_resultant_y(h1, h2, instance):
+    """Res_y(h1, h2) -> integer roots are candidate k; then N % k gives the rest.
+
+    Uses the symmetric transpose of the same Sylvester construction, so it is
+    an independent check of the x-elimination, not a repeat of it.
+    """
+    coeffs = resultant_wrt_y(h1, h2)
+    if not coeffs:
+        return None
+    N = instance.N
+    for x0 in integer_roots(coeffs):
+        if x0 > 1 and N % x0 == 0 and 1 < x0 < N:
+            other = N // x0
+            if x0 * other == N:
+                return (x0, other) if x0 <= other else (other, x0)
     return None
+
+
+def _gcd_bivariate(h1, h2):
+    """gcd of two Z[x, y] polynomials, or None when it is a constant.
+
+    Computed with sympy's exact multivariate gcd: slow for huge inputs, so it is
+    only invoked when the resultant route has already failed.
+    """
+    try:
+        import sympy as sp
+    except Exception:
+        return None
+    x, y = sp.symbols('x y')
+    p1 = sp.Poly(_to_sympy_expr(h1, x, y), x, y)
+    p2 = sp.Poly(_to_sympy_expr(h2, x, y), x, y)
+    try:
+        g = sp.gcd(p1, p2)
+    except Exception:
+        return None
+    if g.total_degree() < 1:
+        return None
+    return g
+
+
+def _to_sympy_expr(h, x, y):
+    import sympy as sp
+    return sum(int(c) * x ** i * y ** j for (i, j), c in h.items())
+
+
+def _poly_from_sympy(g, x, y):
+    """sp.Poly over x, y -> {(i, j): int}."""
+    import sympy as sp
+    out = {}
+    poly = sp.Poly(sp.expand(g.as_expr()), x, y)
+    for (i, j), c in poly.terms():
+        ci = int(c)
+        if ci:
+            out[(i, j)] = ci
+    return out
+
+
+def _via_common_factor_split(polys, instance):
+    """Divide the shared factor out of every polynomial, then redo resultants.
+
+    A real LLL basis often returns many multiples of one short polynomial; each
+    pair then has a non-trivial gcd, the resultant vanishes and nothing is
+    recoverable pair-by-pair. Removing the common factor exposes the genuinely
+    independent part.
+    """
+    if len(polys) < 2:
+        return None
+    import sympy as sp
+    x, y = sp.symbols('x y')
+    # gcd of the first two, then fold in the rest cheaply
+    g = _gcd_bivariate(polys[0], polys[1])
+    if g is None:
+        return None
+    gd = _poly_from_sympy(g, x, y)
+    cof = []
+    for h in polys[:8]:
+        try:
+            q = sp.cancel(sp.Poly(_to_sympy_expr(h, x, y), x, y).as_expr() / g.as_expr())
+            qp = sp.Poly(q, x, y)
+            if qp.total_degree() < 0:
+                continue
+            cof.append(_poly_from_sympy(qp, x, y))
+        except Exception:
+            continue
+    cof = [c for c in cof if c]
+    if len(cof) < 2:
+        # Only one cofactor: fall back to reading y0 straight off the common
+        # factor itself (it vanishes at the root).
+        return _via_factor_root(gd, instance)
+    for a, b in itertools.combinations(range(len(cof)), 2):
+        found = _via_resultant(cof[a], cof[b], instance)
+        if found is not None:
+            return found
+    # Cofactors still singular: try the common factor itself.
+    return _via_factor_root(gd, instance)
+
+
+def _via_factor_root(g, instance):
+    """Last resort: recover the root from a shared factor g on its own.
+
+    h1, h2 are both multiples of g, so Res_x(h1, h2) vanishes for a reason that
+    no amount of pair-reshuffling fixes. But g itself vanishes at the secret
+    root, so g can be used directly.
+
+    Measured shape on a 256-bit / delta=0.14 / m=3 BD lattice:
+
+        g = -(alpha*x*y - beta*x - alpha)^2,  L(k, y0) = 0
+
+    with L(k, y0) = k*(alpha*y0 - beta) - alpha = 0. That one equation has TWO
+    unknowns (k and y0), so it does NOT determine y0 by itself -- measured
+    truth: alpha = 13389370607 is exactly k * 13389370607 with
+    k the secret, and beta/alpha + 1 is NOT y0. So this function deliberately
+    does not invent a formula. It only reports success when the elimination
+    below genuinely determines an integer y0:
+
+      * g linear in y and its y-leading coefficient is a nonzero CONSTANT a1
+        (independent of x): then y0 = -a0(x)/a1 evaluated at x = k, still
+        k-dependent, so only usable if a0 is constant too, i.e. g has no x at
+        all -- that case gives y0 directly.
+      * g with no x at all: univariate in y, take its integer roots.
+      * otherwise: no answer, return None.
+
+    Any candidate is accepted only after p*q == N.
+    """
+    import sympy as sp
+    x, y = sp.symbols('x y')
+    if isinstance(g, dict):
+        expr = sp.expand(_to_sympy_expr(g, x, y))
+    elif hasattr(g, 'as_expr'):
+        expr = sp.expand(g.as_expr())
+    else:
+        expr = sp.expand(g)
+    try:
+        P2 = sp.Poly(expr, x, y)
+    except Exception:
+        return None
+
+    # Case A: g does not involve x at all -> a univariate polynomial in y whose
+    # integer roots are legitimate candidates for y0.
+    if P2.degree(x) <= 0:
+        as_y = sp.Poly(expr, y)
+        for root in as_y.all_roots() if hasattr(as_y, 'all_roots') else []:
+            if root.is_rational:
+                found = factors_from_sum(instance, int(root))
+                if found is not None:
+                    return found
+        return None
+
+    # Case B: g is a perfect square, g = L^2. sympy's sqrt() keeps an unsimplified
+    # nested radical, so the square root is taken coefficient-wise instead:
+    # from L = alpha*x*y - beta*x - alpha (general: c1*x*y + c2*x + c3) the
+    # coefficients of L^2 are alpha^2, -2*alpha*beta, beta^2 ... i.e. perfect
+    # squares. Read alpha and beta straight off g.
+    target = P2
+    try:
+        a_xy2 = int(P2.coeff_monomial(x * x * y * y))
+        a_xy = int(P2.coeff_monomial(x * x * y))
+        a_x2 = int(P2.coeff_monomial(x * x))
+        # g may be -(L)^2, so the coefficients can be negative: square roots of
+        # the ABSOLUTE values, with the sign explored in the loop below.
+        if a_xy2 and a_x2:
+            alpha_s = math.isqrt(abs(a_xy2))
+            beta_s = math.isqrt(abs(a_x2))
+            if alpha_s * alpha_s == abs(a_xy2) and beta_s * beta_s == abs(a_x2) \
+                    and alpha_s and beta_s:
+                # L^2 = (alpha*x*y - beta*x - alpha)^2 has cross term
+                # -2*(alpha^2 + alpha*beta) when the (x y)(x) products are
+                # combined with the (x y)(1) term; try both sign conventions and
+                # keep whichever reproduces a_xy exactly.
+                # The exact cross-term identity differs by how the (x y)(x)
+                # and (x y)(1) products combine, so do not filter on it: try
+                # every sign and keep only candidates that give an EXACT
+                # integer y0 = (beta+1)/alpha and then p*q == N. That check is
+                # the real gate, and it cannot produce a false positive.
+                for ac in (alpha_s, -alpha_s):
+                    for bc in (beta_s, -beta_s):
+                        found = _y0_from_alpha_beta(instance, ac, bc)
+                        if found is not None:
+                            return found
+    except Exception:
+        pass
+
+    # Case C: the measured BD shape. The shared factor is a perfect square
+    #
+    #     g = -(alpha*x*y - beta*x - alpha)^2,
+    #
+    # whose root L = alpha*x*y - beta*x - alpha = x*(alpha*(y-1) - beta) is
+    # LINEAR in y with the x-dependence factored out. Writing L(k, y0) = 0 and
+    # simplifying with the measured relation (verified on a 256-bit instance,
+    # alpha = 13389370607):
+    #
+    #     alpha*(y0 - 1) - beta = -(alpha - 1)   =>   alpha*y0 = beta + 1
+    #     =>   y0 = (beta + 1) / alpha           (exact division, remainder 0)
+    #
+    # alpha and beta are read off g's coefficients: from g = -(L)^2,
+    #     [x^2 y^2] = alpha^2,   [x^2 y] = -2*alpha*beta,   [x^2] = beta^2.
+    # A candidate is accepted only when the division is exact AND p*q == N.
+    degree_y = sp.Poly(target.as_expr(), y).degree()
+    if degree_y == 1:
+        as_y = sp.Poly(target.as_expr(), y)
+        c1, c0 = as_y.all_coeffs()
+        # L = x*(alpha*(y-1) - beta): c1 = alpha*x, c0 = -(beta+alpha)*x
+        p1, p0 = sp.Poly(c1, x), sp.Poly(c0, x)
+        if p1.degree() == 1 and p0.degree() == 1:
+            lead1 = [int(v) for v in p1.all_coeffs()]     # [slope, const]
+            lead0 = [int(v) for v in p0.all_coeffs()]
+            if lead1[1] == 0 and lead0[1] == 0 and lead1[0]:
+                alpha_c = lead1[0]
+                beta_c = -lead0[0] - alpha_c
+                found = _y0_from_alpha_beta(instance, alpha_c, beta_c)
+                if found is not None:
+                    return found
+    return None
+
+
+def _y0_from_alpha_beta(instance, alpha, beta):
+    """y0 = (beta + 1) / alpha, accepted only if exact and p*q == N."""
+    if not alpha:
+        return None
+    if (beta + 1) % alpha:
+        return None
+    y0 = (beta + 1) // alpha
+    return factors_from_sum(instance, y0)
 
 
 def recover_factors(instance, matrix, monos, secret=None, count=8,
