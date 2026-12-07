@@ -405,6 +405,21 @@ def main(argv=None):
     print(json.dumps(_public(res), ensure_ascii=False))
     if res['notes']:
         print('# ' + res['notes'], file=sys.stderr)
+    if not args.no_record:
+        # The single-run path used to print and drop the row: --no-record was
+        # the only documented switch, so "no flag" meant "no record", which is
+        # backwards. A run that produced a margin is now always appended.
+        path = args.notes or DEFAULT_NOTES
+        if res['margin'] is None:
+            print('# not recorded: no HH margin for this basis', file=sys.stderr)
+        else:
+            try:
+                experiment.append(path, to_record(res, args.family),
+                                  allow_duplicate_id=True)
+                print('appended 1 record to %s' % path, file=sys.stderr)
+            except Exception as exc:    # noqa: BLE001 - never hide the run itself
+                print('# record not written: %s: %s'
+                      % (type(exc).__name__, exc), file=sys.stderr)
     return 0
 
 

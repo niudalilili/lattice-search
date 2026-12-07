@@ -4,8 +4,8 @@ from lattice_search import bd_det as B
 
 lN, le = 1024.0, 1023.0
 
-def dm_full(m, t_max, lo=0.10, hi=0.45, iters=60):
-    f = lambda d: max(B.margin(lN, le, d, m, k) for k in range(t_max + 1))
+def dm_single(m, t, lo=0.10, hi=0.45, iters=60):
+    f = lambda d: B.margin(lN, le, d, m, t)
     if f(hi) > 0:
         return hi
     if f(lo) <= 0:
@@ -18,18 +18,16 @@ def dm_full(m, t_max, lo=0.10, hi=0.45, iters=60):
             hi = mid
     return lo
 
-print("lead reproduction: delta_max at 1024-bit, t optimised over 0..m+1")
-print("   m    t*   dim    delta_max")
-for m in (2, 4, 6, 8, 10, 12, 14):
-    v = dm_full(m, m + 1)
-    t_star = max(range(m + 2), key=lambda k: B.margin(lN, le, v - 1e-9, m, k))
-    print(f"{m:4d} {t_star:5d} {B.dim(m, t_star):6d}   {v:.4f}")
-print("(lead measured 0.247, 0.259, 0.265, 0.267 for m = 2, 6, 10, 14)")
+print("fixed-(m,t) canonical family at 1024-bit: which (m,t) pass 0.26?")
+best = []
+for m in range(1, 21):
+    for t in range(0, m + 2):
+        v = dm_single(m, t)
+        best.append((v, m, t, B.dim(m, t)))
+best.sort(reverse=True)
+for v, m, t, d in best[:12]:
+    print(f"  m={m:3d} t={t:3d} dim={d:5d}  delta_max={v:.4f}")
 print()
-print("Full-family limit: grow t together with m so t* is interior")
-print("   m    t_max   t*    dim     delta_max")
-for m in (20, 40, 80, 160, 320):
-    tm = max(4, round(0.25 * m))
-    v = dm_full(m, tm)
-    t_star = max(range(tm + 1), key=lambda k: B.margin(lN, le, v - 1e-9, m, k))
-    print(f"{m:4d} {tm:6d} {t_star:5d} {B.dim(m, t_star):7d}   {v:.4f}   (t* interior: {t_star < tm})")
+print("t=0 (x-only / BD original) vs t>0:")
+for m in (4, 10, 16, 20):
+    print(f"  m={m:3d}  t=0 -> {dm_single(m, 0):.4f}   t=1 -> {dm_single(m, 1):.4f}   t=2 -> {dm_single(m, 2):.4f}")

@@ -609,37 +609,41 @@ def _via_factor_root(g, instance):
                     return found
         return None
 
-    # Case B: g is a perfect square, g = L^2. sympy's sqrt() keeps an unsimplified
-    # nested radical, so the square root is taken coefficient-wise instead:
-    # from L = alpha*x*y - beta*x - alpha (general: c1*x*y + c2*x + c3) the
-    # coefficients of L^2 are alpha^2, -2*alpha*beta, beta^2 ... i.e. perfect
-    # squares. Read alpha and beta straight off g.
+    # Case B: g is a POWER OF ONE SHORT POLYNOMIAL,  g = c * L^p.
+    #
+    # Measured across m = 3..8 on 512-bit / delta = 0.16 (t = 0), the vanishing
+    # subset's gcd is always the SAME linear factor raised to a power:
+    #
+    #     m=3,4  p=1     m=5  p=2     m=6  p=3     m=7  p=4     m=8  p=5
+    #     i.e.   p = max(1, m - 4)
+    #
+    # with alpha and beta IDENTICAL for every m, namely
+    #
+    #     L = alpha*x*y - beta*x - alpha.
+    #
+    # Because L is linear, L^p has exactly one monomial of maximal total degree,
+    # x^p y^p, with coefficient c*(-1)^p*alpha^p, and one monomial x^p with
+    # c*(-1)^p*beta^p. So alpha and beta are exact p-th roots of two coefficients
+    # -- no factoring needed, and no sympy sqrt() (which refuses to simplify the
+    # nested radical for RSA-sized inputs).
+    #
+    # A candidate is accepted only when (beta+1)/alpha is an EXACT integer AND
+    # p*q == N, so trying both signs cannot produce a false positive.
     target = P2
     try:
-        a_xy2 = int(P2.coeff_monomial(x * x * y * y))
-        a_xy = int(P2.coeff_monomial(x * x * y))
-        a_x2 = int(P2.coeff_monomial(x * x))
-        # g may be -(L)^2, so the coefficients can be negative: square roots of
-        # the ABSOLUTE values, with the sign explored in the loop below.
-        if a_xy2 and a_x2:
-            alpha_s = math.isqrt(abs(a_xy2))
-            beta_s = math.isqrt(abs(a_x2))
-            if alpha_s * alpha_s == abs(a_xy2) and beta_s * beta_s == abs(a_x2) \
-                    and alpha_s and beta_s:
-                # L^2 = (alpha*x*y - beta*x - alpha)^2 has cross term
-                # -2*(alpha^2 + alpha*beta) when the (x y)(x) products are
-                # combined with the (x y)(1) term; try both sign conventions and
-                # keep whichever reproduces a_xy exactly.
-                # The exact cross-term identity differs by how the (x y)(x)
-                # and (x y)(1) products combine, so do not filter on it: try
-                # every sign and keep only candidates that give an EXACT
-                # integer y0 = (beta+1)/alpha and then p*q == N. That check is
-                # the real gate, and it cannot produce a false positive.
-                for ac in (alpha_s, -alpha_s):
-                    for bc in (beta_s, -beta_s):
-                        found = _y0_from_alpha_beta(instance, ac, bc)
-                        if found is not None:
-                            return found
+        if P2.total_degree() >= 2 and P2.total_degree() % 2 == 0:
+            p_pow = P2.total_degree() // 2
+            c_pp = int(P2.coeff_monomial(x ** p_pow * y ** p_pow))
+            c_xp = int(P2.coeff_monomial(x ** p_pow))
+            if c_pp and c_xp:
+                alpha_s = iroot_exact(abs(c_pp), p_pow)
+                beta_s = iroot_exact(abs(c_xp), p_pow)
+                if alpha_s and beta_s:
+                    for ac in (alpha_s, -alpha_s):
+                        for bc in (beta_s, -beta_s):
+                            found = _y0_from_alpha_beta(instance, ac, bc)
+                            if found is not None:
+                                return found
     except Exception:
         pass
 
@@ -674,6 +678,31 @@ def _via_factor_root(g, instance):
                 if found is not None:
                     return found
     return None
+
+
+def iroot_exact(z, k):
+    """Exact k-th root of a non-negative integer by bisection; None if not exact.
+
+    Deliberately avoids float (z**(1.0/k) overflows for RSA-sized inputs) and
+    avoids gmpy2 so the verifier keeps its python-flint-only dependency set.
+    """
+    if z < 0 or k < 1:
+        return None
+    if k == 1:
+        return z
+    if z in (0, 1):
+        return z
+    lo, hi = 1, 1
+    while hi ** k < z:
+        hi *= 2
+    # Invariant: lo <= r < hi, where r is the integer k-th root floor.
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if mid ** k <= z:
+            lo = mid
+        else:
+            hi = mid
+    return lo if lo ** k == z else None
 
 
 def _y0_from_alpha_beta(instance, alpha, beta):

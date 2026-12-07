@@ -146,5 +146,49 @@ class TestStaircase(unittest.TestCase):
         self.assertIsNone(dims[0.27])
 
 
+
+
+class TestFactorReceipt(unittest.TestCase):
+    """A `factor_recovered: true` line is the one field a reader trusts blindly,
+    so the schema makes it carry the receipt that backs it."""
+
+    def base(self, **over):
+        kw = dict(id="G3-x", family="bd_sublattice", N_bits=1024, e_bits=1024,
+                  dim=10, log2_det=None, backend="flint", margin_bits=4.228,
+                  reduce_seconds=0.065, roots_found=1, factor_recovered=True,
+                  g3_root=True, notes="")
+        kw.update(over)
+        return ex.make_record(**kw)
+
+    def test_claim_without_receipt_is_rejected(self):
+        errs = ex.validate(self.base())
+        self.assertTrue(errs)
+        self.assertIn("receipt", errs[0])
+
+    def test_notes_receipt_accepted(self):
+        rec = self.base(notes="recovered 512+512 bit; p*q == N checked")
+        self.assertEqual(ex.validate(rec), [])
+
+    def test_append_refuses_the_unbacked_claim(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "experiments.jsonl")
+            with self.assertRaises(ex.SchemaError):
+                ex.append(path, self.base())
+            self.assertFalse(os.path.exists(path), "a rejected record created the file")
+            ex.append(path, self.base(notes="recovered 512+512 bit; p*q == N"))
+            self.assertEqual(len(ex.load(path)), 1)
+
+    def test_false_claim_needs_no_receipt(self):
+        rec = self.base(factor_recovered=False, g3_root=False, roots_found=0, notes="")
+        self.assertEqual(ex.validate(rec), [])
+
+    def test_schema_stays_closed(self):
+        """Adding p_bits to run{} is itself an error: the receipt goes in notes."""
+        d = self.base(notes="recovered 512+512 bit").to_dict()
+        d["run"]["p_bits"] = 512
+        self.assertTrue(any("p_bits" in e for e in ex.validate(d)))
+
+
 if __name__ == "__main__":
     unittest.main()

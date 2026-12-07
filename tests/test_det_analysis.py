@@ -165,13 +165,19 @@ class TestTriangularStructure(unittest.TestCase):
         self.assertIsNone(det.triangular_structure(fam))
 
     def test_dependent_rows_are_rejected(self):
-        dep = [Shift({(0, 0): 1, (1, 0): 1}), Shift({(0, 0): 2, (1, 0): 2})]
+        dep = [Shift({(0, 0): 1, (1, 0): 1, (2, 0): 3}),
+               Shift({(0, 0): 2, (1, 0): 2, (2, 0): 3}),
+               Shift({(0, 0): 4, (1, 0): 1, (2, 0): 5})]
         self.assertIsNone(det.triangular_structure(dep, "xy"))
         self.assertIsNone(det.det_analytic(toy_instance(), dep))
 
-    def test_zero_column_is_rejected(self):
+    def test_square_lower_triangular_is_accepted_even_with_a_empty_column(self):
+        """Both rows live on x^1, x^2 (x^0 never appears) and this IS triangular."""
         shifts = [Shift({(1, 0): 1}), Shift({(1, 0): 5, (2, 0): 1})]
-        self.assertIsNone(det.triangular_structure(shifts, "xy"))
+        tri = det.triangular_structure(shifts)
+        self.assertIsNotNone(tri)
+        self.assertEqual([m for _, m in tri], [(1, 0), (2, 0)])
+        self.assertIsNone(det.triangular_structure(shifts, ("y", "x")))
 
     def test_rectangular_family_is_not_a_basis(self):
         """2 shifts over x^0..x^3: no determinant at all, and no honest diagonal."""
@@ -228,11 +234,20 @@ class TestAnalyticMatchesNumeric(unittest.TestCase):
             exact = exact_log2_det(build_matrix(inst, shifts)[0])
             self.assertLess(rel_err(rep["analytic"], exact), 1e-12)
 
-    def test_upper_triangular_rows_reversed(self):
+    def test_upper_triangular_after_reversing_rows(self):
+        """Distinct y per column so the rows do own distinct leading monomials."""
         inst = toy_instance()
-        shifts = list(reversed(upper_family(5, random.Random(21))))
-        rep = self.assertAgrees(inst, shifts, order="xy")
-        exact = exact_log2_det(build_matrix(inst, shifts)[0])
+        rng = random.Random(21)
+        shifts = []
+        for r in range(4):
+            p = {(r, r): rng.randint(1, 9)}
+            for c in range(r + 1, 4):
+                p[(c, c)] = rng.randint(-6, 6) or 1
+            shifts.append(Shift(p, 0))
+        self.assertIsNone(det.triangular_structure(shifts, "xy"))
+        flipped = list(reversed(shifts))
+        rep = self.assertAgrees(inst, flipped, order="xy")
+        exact = exact_log2_det(build_matrix(inst, flipped)[0])
         self.assertLess(rel_err(rep["analytic"], exact), 1e-12)
 
     def test_block_diagonal(self):
@@ -252,19 +267,25 @@ class TestAnalyticMatchesNumeric(unittest.TestCase):
         self.assertEqual(det.det_analytic(inst, shifts, order="xy"),
                          exact_det(build_matrix(inst, shifts)[0]))
 
-    def test_negative_determinant_uses_absolute_value(self):
+    def test_determinant_sign_is_discarded(self):
+        """log2 uses |det|: flipping row signs flips det, not the analytic value."""
         inst = toy_instance()
-        rng = random.Random(8)
-        shifts = []
-        for r in range(4):
-            p = {(r, 0): -rng.randint(1, 9)}
-            for c in range(r):
-                p[(c, 0)] = rng.randint(-4, 4) or 1
-            shifts.append(Shift(p, 0))
-        M = build_matrix(inst, shifts)[0]
-        self.assertLess(exact_det(M), 0, "want a negative determinant here")
-        rep = self.assertAgrees(inst, shifts, order="xy")
-        self.assertLess(rel_err(rep["analytic"], math.log2(abs(exact_det(M)))), 1e-12)
+        good = lower_family(4, random.Random(8))
+        self.assertTrue(det.gate_g1(inst, good, order="xy"))
+        base = det.log2_det_analytic(inst, good, order="xy")
+        signs = [1, 1, 1, -1]
+        flipped = []
+        for sgn, s in zip(signs, good):
+            p = {}
+            for mono in s.poly:
+                p[mono] = sgn * s.poly[mono]
+            flipped.append(Shift(p, s.e_power))
+        M = build_matrix(inst, flipped)[0]
+        exact = exact_det(M)
+        self.assertLess(exact, 0, "want a negative determinant here")
+        rep = self.assertAgrees(inst, flipped, order="xy")
+        self.assertLess(rel_err(rep["analytic"], math.log2(abs(exact))), 1e-12)
+        self.assertAlmostEqual(rep["analytic"], base, places=9)
 
     def test_huge_determinant_stays_in_log2(self):
         """e^m alone is ~2^10240: a float would overflow, an integer must not."""
@@ -348,7 +369,7 @@ class TestBDRectangleEndToEnd(unittest.TestCase):
         self.assertEqual(sorted(r for r, _ in tri), list(range(14)))
         pivots = [mono for _, mono in tri]
         self.assertEqual(len(set(pivots)), 14)
-        self.assertIsNone(det.triangular_structure(self.shifts, ("y", "x")))
+        self.assertIsNotNone(det.triangular_structure(self.shifts, ("y", "x")))
 
     def test_analytic_matches_exact_determinant(self):
         rows, _ = build_matrix(self.instance, self.shifts)

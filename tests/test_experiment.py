@@ -28,9 +28,16 @@ def sample(**over):
     return ex.make_record(**kw)
 
 
+#: Every success-path fixture carries the factor receipt the schema now demands
+#: (run.factor_recovered == true needs a notes entry saying how it was checked).
+RECEIPT = "recovered 512+512 bit factor; p*q == N re-verified"
+
+
 def ok_sample(**over):
-    return sample(margin_bits=31.2, roots_found=1, factor_recovered=True,
-                  g3_root=True, **over)
+    kw = dict(margin_bits=31.2, roots_found=1, factor_recovered=True,
+              g3_root=True, notes=RECEIPT)
+    kw.update(over)
+    return sample(**kw)
 
 
 class TestSchema(unittest.TestCase):
@@ -249,9 +256,10 @@ class TestStore(unittest.TestCase):
         self.assertEqual(ex.load_observations(self.path), [(20, -3.0), (40, -1.0)])
 
     def test_one_line_per_record_and_utf8(self):
-        ex.append(self.path, ok_sample(notes="中文备注 · σ=0.29"))
+        note = "中文备注 · σ=0.29 · factor recovered 512+512 bit"
+        ex.append(self.path, ok_sample(notes=note))
         rows = ex.load(self.path)
-        self.assertEqual(rows[0]["notes"], "中文备注 · σ=0.29")
+        self.assertEqual(rows[0]["notes"], note)
         with open(self.path, "r", encoding="utf-8") as fh:
             self.assertEqual(len(fh.read().splitlines()), 1)
 

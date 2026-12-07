@@ -519,5 +519,175 @@ class TestRealishIntegration(unittest.TestCase):
             score(inst, over)
 
 
+class TestNonSquareRejected(unittest.TestCase):
+    """The framework's most dangerous silent failure, pinned as a test."""
+
+    def _instance(self):
+        from lattice_search.model import Instance
+        N, e = 101 * 103, 1031
+        return Instance(N=N, e=e, delta=0.25, X=1024, Y=2 * 203 + 1)
+
+    def test_score_refuses_rectangular_shift_set(self):
+        try:
+            from lattice_search.model import Shift, score
+        except ImportError as exc:                    # pragma: no cover
+            self.skipTest(str(exc))
+        inst = self._instance()
+        # 3 rows over 2 monomials (x, 1) -> not a basis
+        shifts = [Shift(poly={(1, 0): 1}), Shift(poly={(0, 0): 1}),
+                  Shift(poly={(1, 0): 2, (0, 0): 1})]
+        with self.assertRaises(ValueError) as ctx:
+            score(inst, shifts)
+        self.assertIn("not a lattice basis", str(ctx.exception))
+
+    def test_log2_abs_det_refuses_rectangular_matrix(self):
+        from lattice_search.lattice import log2_abs_det
+        with self.assertRaises(ValueError):
+            log2_abs_det([[1, 0, 0], [0, 1, 0]])
+        with self.assertRaises(ValueError):
+            log2_abs_det([[1, 2], [3]])            # ragged
+
+    def test_over_determined_rows_are_not_silently_padded(self):
+        from lattice_search.model import Shift, score
+        inst = self._instance()
+        rows = [Shift(poly={(1, 0): 1}), Shift(poly={(0, 1): 1}),
+                Shift(poly={(0, 0): 1}), Shift(poly={(2, 0): 1})]
+        # 4 rows over 4 monomials would be square, but the duplicate zero row
+        # below makes it 5 x 4 and must be refused, never zero-padded to +inf.
+        rows.append(Shift(poly={(1, 0): 0}))
+        with self.assertRaises(ValueError):
+            score(inst, rows)
+
+
+class TestBdSearch(unittest.TestCase):
+    """The BD search layer on top of bd_det (analytic determinant)."""
+
+    LN, LE = 1024.0, 1023.0          # 1024-bit N, full-size e
+
+    def test_closed_form_matches_lead_numbers(self):
+        self.assertAlmostEqual(O.bd_asymptotic(0.0), 0.25, places=9)
+        self.assertAlmostEqual(O.bd_asymptotic(0.5), 0.25, places=9)
+        self.assertAlmostEqual(O.bd_asymptotic(1.0), 0.10, places=9)
+        self.assertAlmostEqual(O.bd_asymptotic(0.25),
+                               (1 + 0.75 - 0.1875) / (2 * (2 + 0.75)), places=12)
+
+    def test_closed_form_maximum_is_0_2848_at_tau_0_215(self):
+        tau = O.bd_best_tau()
+        self.assertAlmostEqual(tau, 0.21525, places=4)
+        peak = O.bd_asymptotic(tau)
+        self.assertAlmostEqual(peak, 0.28475, places=5)
+        # it really is the maximum on [0, 1]
+        for t in (0.0, 0.1, 0.3, 0.5, 0.75, 1.0):
+            self.assertLess(O.bd_asymptotic(t), peak)
+
+    def test_asinymptotic_is_verified_against_bd_det(self):
+        """Read the formula off bd_det itself, not off my own closed form."""
+        try:
+            from lattice_search import bd_det
+        except ImportError as exc:                    # pragma: no cover
+            self.skipTest(str(exc))
+        # log2N = log2e = m makes the formula's 'delta' read straight off a real
+        # bd_det call: prefer_feasible_side flips at delta*(m).
+        for tau in (0.2, 0.5, 0.8):
+            m = 400
+            t = round(tau * m)
+            model = O.bd_asymptotic(tau)
+            self.assertGreater(bd_det.margin(m, m, model - 1e-6, m, t), 0.0)
+            self.assertLess(bd_det.margin(m, m, model + 1e-6, m, t), 0.0)
+
+    def test_bd_delta_max_agrees_with_bd_det(self):
+        try:
+            from lattice_search import bd_det
+        except ImportError as exc:                    # pragma: no cover
+            self.skipTest(str(exc))
+        for m in (2, 4, 6, 10, 14):
+            mine = O.bd_delta_max(self.LN, self.LE, m, t_max=m + 1, tol=1e-6)
+            theirs = bd_det.delta_max(self.LN, self.LE, m)
+            self.assertLess(abs(mine - theirs), 1e-5, (m, mine, theirs))
+
+    def test_bd_delta_max_reproduces_lead_table(self):
+        """The numbers lead measured: m=2 -> 0.247, 6 -> 0.259, 10 -> 0.265, 14 -> 0.267."""
+        expected = {2: 0.247, 6: 0.259, 10: 0.265, 14: 0.267}
+        for m, want in expected.items():
+            got = O.bd_delta_max(self.LN, self.LE, m, t_max=m + 1, tol=1e-6)
+            self.assertAlmostEqual(got, want, delta=1.5e-3, msg=f"m={m}")
+
+    def test_fixed_t_is_actually_fixed(self):
+        d0 = O.bd_delta_max(self.LN, self.LE, 10, t=0, tol=1e-6)
+        d2 = O.bd_delta_max(self.LN, self.LE, 10, t=2, tol=1e-6)
+        self.assertLess(d0, d2)                     # y-shifts help at m=10
+
+    def test_search_bd_shape_and_pareto(self):
+        res = O.search_bd(self.LN, self.LE, range(2, 9), range(0, 3),
+                          [0.24 + 0.002 * i for i in range(11)])
+        for key in ("best", "best_margin", "pareto", "table", "evaluations", "seconds"):
+            self.assertIn(key, res)
+        self.assertEqual(len(res["table"]), 7)
+        # grid (7 m x 3 t x 11 delta) plus bounded refinement probes
+        self.assertGreaterEqual(res["evaluations"], 7 * 3 * 11)
+        self.assertLess(res["evaluations"], 7 * 3 * 11 + 7 * 3 * 40)
+        # Pareto front: sorted by dim, strictly increasing delta_max
+        dims = [d for d, _ in res["pareto"]]
+        deltas = [x for _, x in res["pareto"]]
+        self.assertEqual(dims, sorted(dims))
+        self.assertTrue(all(b > a for a, b in zip(deltas, deltas[1:])))
+
+    def test_search_bd_best_matches_delta_max(self):
+        res = O.search_bd(self.LN, self.LE, range(2, 15, 2), range(0, 3),
+                          [0.24 + 0.002 * i for i in range(11)])
+        m, t, dim, dm, margin_at = res["best_margin_at"]
+        self.assertAlmostEqual(dm, max(r[3] for r in res["table"]))
+        self.assertGreater(margin_at, 0.0)
+
+    def test_search_bd_speed_100k_evaluations(self):
+        """10^5 analytic margin evaluations must stay well under 5 s."""
+        try:
+            from lattice_search import bd_det
+        except ImportError as exc:                    # pragma: no cover
+            self.skipTest(str(exc))
+        import time
+        t0 = time.perf_counter()
+        last = 0.0
+        for i in range(100_000):
+            last = bd_det.margin(self.LN, self.LE, 0.25 + (i % 40) * 1e-4, 2 + i % 17, i % 5)
+        dt = time.perf_counter() - t0
+        self.assertIsInstance(last, float)
+        self.assertLess(dt, 5.0, f"100k margin calls took {dt:.2f}s")
+
+    def test_search_bd_refuses_oversized_grid(self):
+        with self.assertRaises(ValueError):
+            O.search_bd(self.LN, self.LE, range(2, 60), range(0, 30),
+                        [0.2 + i * 1e-3 for i in range(200)], max_evals=1000)
+
+    def test_search_bd_rejects_empty_ranges(self):
+        with self.assertRaises(ValueError):
+            O.search_bd(self.LN, self.LE, [], range(0, 2), [0.25])
+
+
+class TestMonotonicityErrorOnArtificialSequence(unittest.TestCase):
+    """Explicit acceptance item: a hand-built non-monotone sweep raises."""
+
+    def test_hand_built_non_monotone_delta_curve(self):
+        # A "false breakthrough" curve: feasible, then not, then feasible again.
+        knots = [(0.15, 0.9), (0.25, 0.9), (0.27, -0.1), (0.30, 0.8), (0.40, 0.8)]
+
+        def margin(delta):
+            for (x0, y0), (x1, y1) in zip(knots, knots[1:]):
+                if x0 <= delta <= x1:
+                    return y0 + (y1 - y0) * (delta - x0) / (x1 - x0)
+            return knots[-1][1] if delta > knots[-1][0] else knots[0][1]
+
+        self.assertFalse(O.is_monotone([(d, margin(d)) for d in
+                                        (0.15 + 0.35 * k / 8 for k in range(9))]))
+        with self.assertRaises(O.MonotonicityError) as ctx:
+            O.delta_max(margin, lo=0.15, hi=0.5)
+        self.assertGreaterEqual(len(ctx.exception.violations), 1)
+        self.assertIn("not monotone", str(ctx.exception))
+
+    def test_monotone_sweep_does_not_raise(self):
+        self.assertTrue(O.is_monotone([(0.15 + 0.01 * k, 0.3 - 0.15 * k / 10)
+                                       for k in range(16)]))
+
+
 if __name__ == '__main__':
     unittest.main()

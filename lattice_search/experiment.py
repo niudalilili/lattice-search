@@ -231,6 +231,7 @@ def validate(record) -> list:
         errors.extend(_validate_ts(d["timestamp"]))
     if "notes" in d and not isinstance(d["notes"], str):
         errors.append("notes: must be a string")
+    errors.extend(_validate_factor_claim(d))
     return errors
 
 
@@ -292,6 +293,31 @@ def _validate_values(section, v):
                 elif any(b <= a for a, b in zip(g2, g2[1:])):
                     out.append(f"gates.g2_dim_sweep: must be strictly increasing, got {g2!r}")
     return out
+
+
+#: Words that mean "the record actually says how the factor was checked". The
+#: rule is not bureaucracy: a `factor_recovered: true` line is the one field a
+#: reader will trust without re-running anything, so it must carry its receipt.
+CHECK_WORDS = ("recovered", "verified", "checked", "p_bits", "q_bits",
+               "factor", "split", "divides", "mod")
+
+
+def _validate_factor_claim(d):
+    """`factor_recovered: true` must say HOW the factor was verified."""
+    run = d.get("run") or {}
+    if run.get("factor_recovered") is not True:
+        return []
+    notes = d.get("notes") or ""
+    low = notes.lower() if isinstance(notes, str) else ""
+    has_receipt = any(w in low for w in CHECK_WORDS)
+    if not has_receipt:
+        # run{} has no p_bits/q_bits slot and §5 is closed to new fields, so the
+        # receipt has to live in notes: the bit sizes and how they were checked.
+        return ["run.factor_recovered: true needs a receipt -- put the p/q bit sizes "
+                "and how they were checked in `notes` (e.g. 'recovered 512+512 bit, "
+                "p*q == N'); run{} has no p_bits/q_bits slot and §5 allows no new "
+                "fields"]
+    return []
 
 
 def _validate_ts(ts):

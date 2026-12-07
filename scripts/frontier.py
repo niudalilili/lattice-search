@@ -1,0 +1,265 @@
+"""RQ3 v1 -- the real (bits, m, t, delta) success frontier (docs/施工文档.md §6 E2/E8).
+
+Runs repro/e2_bd.run_one over
+    bits   in {256, 512, 1024}
+    delta  in [0.15, 0.30] step 0.005
+    m      in {2, 3, 4, 5, 6}
+    t      in {0, 1, 2}
+and records (recovered, margin, dim, seconds) for every cell.
+
+    python scripts/frontier.py                    # full grid, writes notes/frontier.md
+    python scripts/frontier.py --quick            # 1/3 grid, for a developer loop
+    python scripts/frontier.py --jobs 8 --workers 8
+
+Two tables are reported:
+  (a) the largest delta at which a factor was actually recovered, per
+      (bits, m) with the best t, next to the largest delta with margin > 0;
+  (b) the HH-margin confusion matrix (TP/FP/TN/FN) overall and per family
+      parameter block, which is where the margin is known to be necessary but
+      not sufficient.
+
+Honesty rules:
+  * "recovered" is only what verify.recover_factors reported -- a positive
+    margin never counts as success on its own (that is the whole point of the
+    FP row);
+  * a cell whose margin is unknown (rectangular/singular basis) is counted as
+    "no prediction" and excluded from the confusion matrix, never as a
+    negative;
+  * every cell is written to the raw table, so any subset can be re-checked.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import multiprocessing as mp
+import os
+import sys
+import time
+
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+FAMILY = "bd_sublattice"
+
+
+def _one(job):
+    """Worker: one (bits, delta, m, t) cell -> a compact dict."""
+    bits, delta, m, t, seed = job
+    from repro import e2_bd
+    t0 = time.time()
+    try:
+        res = e2_bd.run_one(FAMILY, bits=bits, delta=delta, m=m, t=t, seed=seed)
+        return {
+            "bits": bits, "delta": delta, "m": m, "t": t, "seed": seed,
+            "dim": res["dim"], "margin": res["margin"], "recovered": bool(res["recovered"]),
+            "ok": bool(res["margin"] > 0) if res["margin"] is not None else None,
+            "square": res["square"], "reduce_seconds": res["reduce_seconds"],
+            "p_bits": res["p_bits"], "q_bits": res["q_bits"],
+            "seconds": round(time.time() - t0, 3), "error": None,
+        }
+    except Exception as exc:            # noqa: BLE001 - a bad cell must not stop the grid
+        return {
+            "bits": bits, "delta": delta, "m": m, "t": t, "seed": seed,
+            "dim": None, "margin": None, "recovered": False, "ok": None,
+            "square": None, "reduce_seconds": None, "p_bits": None, "q_bits": None,
+            "seconds": round(time.time() - t0, 3),
+            "error": "%s: %s" % (type(exc).__name__, exc),
+        }
+
+
+def build_grid(bits_list, deltas, m_list, t_list, seed):
+    return [(b, d, m, t, seed) for b in bits_list for m in m_list
+            for t in t_list if t <= m + 1 for d in deltas]
+
+
+def rng_delta(lo=0.15, hi=0.30, step=0.005):
+    n = int(round((hi - lo) / step))
+    return [round(lo + i * step, 3) for i in range(n + 1)]
+
+
+def summarize(rows, bits_list, m_list, t_list):
+    """(a) recovery frontier and (b) the margin confusion matrix."""
+    # ---- (a) per (bits, m): largest recovered delta, best t, margin frontier
+    frontier = []
+    for b in bits_list:
+        for m in m_list:
+            cells = [r for r in rows if r["bits"] == b and r["m"] == m]
+            if not cells:
+                continue
+            rec = [r for r in cells if r["recovered"]]
+            pos = [r for r in cells if r["ok"]]
+            best = max(rec, key=lambda r: r["delta"]) if rec else None
+            mp_ = max(pos, key=lambda r: r["delta"]) if pos else None
+            frontier.append({
+                "bits": b, "m": m,
+                "recovered_delta_max": best["delta"] if best else None,
+                "recovered_t": best["t"] if best else None,
+                "recovered_dim": best["dim"] if best else None,
+                "recovered_margin": best["margin"] if best else None,
+                "margin_delta_max": mp_["delta"] if mp_ else None,
+                "margin_delta_max_t": mp_["t"] if mp_ else None,
+                "n_cells": len(cells),
+                "n_recovered": len(rec),
+                "n_margin_pos": len(pos),
+            })
+    # ---- (b) confusion matrix: prediction = margin > 0, truth = recovered
+    def conf(cells):
+        tp = sum(1 for r in cells if r["ok"] and r["recovered"])
+        fp = sum(1 for r in cells if r["ok"] and not r["recovered"])
+        tn = sum(1 for r in cells if r["ok"] is False and not r["recovered"])
+        fn = sum(1 for r in cells if r["ok"] is False and r["recovered"])
+        pred = [r for r in cells if r["ok"] is not None]
+        n = len(pred)
+        return {
+            "n": n, "tp": tp, "fp": fp, "tn": tn, "fn": fn,
+            "no_prediction": len(cells) - n,
+            "accuracy": (tp + tn) / n if n else None,
+            "precision": tp / (tp + fp) if (tp + fp) else None,
+            "recall": tp / (tp + fn) if (tp + fn) else None,
+            "specificity": tn / (tn + fp) if (tn + fp) else None,
+        }
+
+    matrix = {"all": conf(rows)}
+    matrix["by_bits"] = {str(b): conf([r for r in rows if r["bits"] == b]) for b in bits_list}
+    matrix["by_m"] = {str(m): conf([r for r in rows if r["m"] == m]) for m in m_list}
+    matrix["by_t"] = {str(t): conf([r for r in rows if r["t"] == t]) for t in t_list}
+    return frontier, matrix
+
+
+def _fmt(x, nd=4):
+    return "--" if x is None else ("%.*f" % (nd, x))
+
+
+def render_md(rows, frontier, matrix, args, elapsed):
+    out = []
+    out.append("# RQ3 v1 -- the real (bits, m, t, delta) success frontier")
+    out.append("")
+    out.append("Generated by `python scripts/frontier.py` on %s."
+               % time.strftime("%Y-%m-%d %H:%M:%S"))
+    out.append("")
+    out.append("| parameter | value |")
+    out.append("|---|---|")
+    out.append("| family | `%s` |" % FAMILY)
+    out.append("| bits | %s |" % ", ".join(str(b) for b in args.bits))
+    out.append("| delta | %.3f .. %.3f step %.3f |" % (args.delta_lo, args.delta_hi, args.delta_step))
+    out.append("| m | %s |" % ", ".join(str(m) for m in args.m))
+    out.append("| t | %s |" % ", ".join(str(t) for t in args.t))
+    out.append("| seed | %s |" % args.seed)
+    out.append("| cells | %d |" % len(rows))
+    out.append("| wall clock | %.1f s (x%d workers) |" % (elapsed, args.workers))
+    out.append("| runner | `repro/e2_bd.run_one` (verify.recover_factors decides `recovered`) |")
+    out.append("")
+    out.append("`recovered` is the only success signal; a positive HH margin is a")
+    out.append("*prediction*, and table (b) measures how good that prediction is.")
+    out.append("")
+    out.append("## (a) recovery frontier: the largest delta where a factor was recovered")
+    out.append("")
+    out.append("| bits | m | recovered up to d | best t | dim | margin at that cell |"
+               " margin>0 up to d | best t | cells | recovered |")
+    out.append("|---|---|---|---|---|---|---|---|---|---|")
+    for f in frontier:
+        out.append("| %d | %d | %s | %s | %s | %s | %s | %s | %d | %d |" % (
+            f["bits"], f["m"], _fmt(f["recovered_delta_max"], 3),
+            f["recovered_t"] if f["recovered_t"] is not None else "--",
+            f["recovered_dim"] if f["recovered_dim"] is not None else "--",
+            _fmt(f["recovered_margin"], 2), _fmt(f["margin_delta_max"], 3),
+            f["margin_delta_max_t"] if f["margin_delta_max_t"] is not None else "--",
+            f["n_cells"], f["n_recovered"]))
+    out.append("")
+    out.append("## (b) margin vs reality (prediction = margin > 0)")
+    out.append("")
+    out.append("| slice | n | TP | FP | TN | FN | no prediction | accuracy | precision | recall |")
+    out.append("|---|---|---|---|---|---|---|---|---|---|")
+
+    def line(name, c):
+        out.append("| %s | %d | %d | %d | %d | %d | %d | %s | %s | %s |" % (
+            name, c["n"], c["tp"], c["fp"], c["tn"], c["fn"], c["no_prediction"],
+            _fmt(c["accuracy"], 3), _fmt(c["precision"], 3), _fmt(c["recall"], 3)))
+
+    line("**all**", matrix["all"])
+    for k, v in matrix["by_bits"].items():
+        line("bits = %s" % k, v)
+    for k, v in matrix["by_m"].items():
+        line("m = %s" % k, v)
+    for k, v in matrix["by_t"].items():
+        line("t = %s" % k, v)
+    out.append("")
+    out.append("## raw cells")
+    out.append("")
+    out.append("| bits | delta | m | t | dim | margin | margin>0 | recovered | s |")
+    out.append("|---|---|---|---|---|---|---|---|---|")
+    for r in sorted(rows, key=lambda r: (r["bits"], r["delta"], r["m"], r["t"])):
+        out.append("| %d | %.3f | %d | %d | %s | %s | %s | %s | %s |" % (
+            r["bits"], r["delta"], r["m"], r["t"],
+            r["dim"] if r["dim"] is not None else "--",
+            _fmt(r["margin"], 2),
+            "?" if r["ok"] is None else ("yes" if r["ok"] else "no"),
+            "YES" if r["recovered"] else "no",
+            _fmt(r["seconds"], 2)))
+    errors = [r for r in rows if r["error"]]
+    if errors:
+        out.append("")
+        out.append("## cells that raised")
+        out.append("")
+        for r in errors:
+            out.append("- bits=%d delta=%.3f m=%d t=%d: `%s`" % (
+                r["bits"], r["delta"], r["m"], r["t"], r["error"]))
+    return "\n".join(out) + "\n"
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--bits", type=int, nargs="+", default=[256, 512, 1024])
+    ap.add_argument("--m", type=int, nargs="+", default=[2, 3, 4, 5, 6])
+    ap.add_argument("--t", type=int, nargs="+", default=[0, 1, 2])
+    ap.add_argument("--delta-lo", type=float, default=0.15)
+    ap.add_argument("--delta-hi", type=float, default=0.30)
+    ap.add_argument("--delta-step", type=float, default=0.005)
+    ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 1))
+    ap.add_argument("--out", default=os.path.join(_ROOT, "notes", "frontier.md"))
+    ap.add_argument("--json-out", default=os.path.join(_ROOT, "notes", "frontier.json"))
+    ap.add_argument("--quick", action="store_true", help="1/3 of the grid")
+    ap.add_argument("--no-write", action="store_true")
+    args = ap.parse_args(argv)
+    if args.quick:
+        args.delta_step *= 3
+        args.workers = max(1, args.workers // 2)
+
+    deltas = rng_delta(args.delta_lo, args.delta_hi, args.delta_step)
+    jobs = build_grid(args.bits, deltas, args.m, args.t, args.seed)
+    print("frontier: %d cells (%d bits x %d delta x %d m x %d t), %d workers"
+          % (len(jobs), len(args.bits), len(deltas), len(args.m), len(args.t),
+             args.workers), flush=True)
+
+    t0 = time.time()
+    rows = []
+    if args.workers > 1:
+        with mp.Pool(args.workers) as pool:
+            for i, res in enumerate(pool.imap_unordered(_one, jobs, chunksize=4), 1):
+                rows.append(res)
+                if i % 50 == 0 or i == len(jobs):
+                    print("  %d/%d  (%.0fs)" % (i, len(jobs), time.time() - t0), flush=True)
+    else:
+        for i, job in enumerate(jobs, 1):
+            rows.append(_one(job))
+            if i % 25 == 0 or i == len(jobs):
+                print("  %d/%d  (%.0fs)" % (i, len(jobs), time.time() - t0), flush=True)
+    elapsed = time.time() - t0
+
+    frontier, matrix = summarize(rows, args.bits, args.m, args.t)
+    md = render_md(rows, frontier, matrix, args, elapsed)
+    if not args.no_write:
+        os.makedirs(os.path.dirname(args.out), exist_ok=True)
+        with open(args.out, "w", encoding="utf-8") as fh:
+            fh.write(md)
+        with open(args.json_out, "w", encoding="utf-8") as fh:
+            json.dump({"rows": rows, "frontier": frontier, "matrix": matrix}, fh, indent=1)
+        print("wrote %s and %s" % (args.out, args.json_out), flush=True)
+    print(md[:4000] if args.no_write else "", flush=True)
+    print("total wall clock: %.1f s" % elapsed)
+
+
+if __name__ == "__main__":
+    main()

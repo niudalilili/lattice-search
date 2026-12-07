@@ -1,0 +1,240 @@
+bd 0.2 2 0 None None None error: unknown family 'bd_published'; available: bd_sublattice, rect
+
+bd 0.2 2 1 None None None error: unknown family 'bd_published'; available: bd_sublattice, rect
+
+bd 0.2 2 2 None None None error: unknown family 'bd_published'; available: bd_sublattice, rect
+
+bd 0.2 3 0 None None None error: unknown family 'bd_published'; available: bd_sublattice, rect
+
+bd 0.2 3 1 None None None error: unknown family 'bd_published'; available: bd_sublattice, rect
+
+bd 0.2 3 2 None None None error: unknown family 'bd_published'; available: bd_sublattice, rect
+
+bd 0.22 2 0 None None None error: unknown family 'bd_published'; available: bd_sublattice, rect
+
+bd 0.22 2 1 None None None error: unknown family 'bd_published'; available: bd_sublattice, rect
+
+bd 0.22 2 2 None None None error: unknown family 'bd_published'; available: bd_sublattice, rect
+
+bd 0.22 3 0 None None None error: unknown family 'bd_published'; available: bd_sublattice, rect
+
+bd 0.22 3 1 None None None error: unknown family 'bd_published'; available: bd_sublattice, rect
+
+bd 0.22 3 2 None None None error: unknown family 'bd_published'; available: bd_sublattice, rect
+
+bd 0.24 2 0 None None None error: unknown family 'bd_published'; available: bd_sublattice, rect
+
+bd 0.24 2 1 None None None error: unknown family 'bd_published'; available: bd_sublattice, rect
+
+bd 0.24 2 2 None None None error: unknown family 'bd_published'; available: bd_sublattice, rect
+
+bd 0.24 3 0 None None None error: unknown family 'bd_published'; available: bd_sublattice, rect
+
+bd 0.24 3 1 None None None error: unknown family 'bd_published'; available: bd_sublattice, rect
+
+bd 0.24 3 2 None None None error: unknown family 'bd_published'; available: bd_sublattice, rect
+
+bd 0.245 2 0 None None None error: unknown family 'bd_published'; available: bd_sublattice, rect
+
+bd 0.245 2 1 None None None error: unknown family 'bd_published'; available: bd_sublattice, rect
+
+bd 0.245 2 2 None None None error: unknown family 'bd_published'; available: bd_sublattice, rect
+
+bd 0.245 3 0 None None None error: unknown family 'bd_published'; available: bd_sublattice, rect
+
+bd 0.245 3 1 None None None error: unknown family 'bd_published'; available: bd_sublattice, rect
+
+bd 0.245 3 2 None None None error: unknown family 'bd_published'; available: bd_sublattice, rect
+
+bd 0.25 2 0 None None None error: unknown family 'bd_published'; available: bd_sublattice, rect
+
+bd 0.25 2 1 None None None error: unknown family 'bd_published'; available: bd_sublattice, rect
+
+bd 0.25 2 2 None None None error: unknown family 'bd_published'; available: bd_sublattice, rect
+
+bd 0.25 3 0 None None None error: unknown family 'bd_published'; available: bd_sublattice, rect
+
+bd 0.25 3 1 None None None error: unknown family 'bd_published'; available: bd_sublattice, rect
+
+bd 0.25 3 2 None None None error: unknown family 'bd_published'; available: bd_sublattice, rect
+
+briefed 0.2 2 0 None None None error: unknown family 'bd_briefed'; available: bd_sublattice, rect
+
+briefed 0.2 2 1 None None None error: unknown family 'bd_briefed'; available: bd_sublattice, rect
+
+briefed 0.2 2 2 None None None error: unknown family 'bd_briefed'; available: bd_sublattice, rect
+
+briefed 0.2 3 0 None None None error: unknown family 'bd_briefed'; available: bd_sublattice, rect
+
+briefed 0.2 3 1 None None None error: unknown family 'bd_briefed'; available: bd_sublattice, rect
+
+briefed 0.2 3 2 None None None error: unknown family 'bd_briefed'; available: bd_sublattice, rect
+
+briefed 0.22 2 0 None None None error: unknown family 'bd_briefed'; available: bd_sublattice, rect
+
+briefed 0.22 2 1 None None None error: unknown family 'bd_briefed'; available: bd_sublattice, rect
+
+briefed 0.22 2 2 None None None error: unknown family 'bd_briefed'; available: bd_sublattice, rect
+
+briefed 0.22 3 0 None None None error: unknown family 'bd_briefed'; available: bd_sublattice, rect
+
+briefed 0.22 3 1 None None None error: unknown family 'bd_briefed'; available: bd_sublattice, rect
+
+briefed 0.22 3 2 None None None error: unknown family 'bd_briefed'; available: bd_sublattice, rect
+
+briefed 0.24 2 0 None None None error: unknown family 'bd_briefed'; available: bd_sublattice, rect
+
+briefed 0.24 2 1 None None None error: unknown family 'bd_briefed'; available: bd_sublattice, rect
+
+briefed 0.24 2 2 None None None error: unknown family 'bd_briefed'; available: bd_sublattice, rect
+
+briefed 0.24 3 0 None None None error: unknown family 'bd_briefed'; available: bd_sublattice, rect
+
+briefed 0.24 3 1 None None None error: unknown family 'bd_briefed'; available: bd_sublattice, rect
+
+briefed 0.24 3 2 None None None error: unknown family 'bd_briefed'; available: bd_sublattice, rect
+
+briefed 0.245 2 0 None None None error: unknown family 'bd_briefed'; available: bd_sublattice, rect
+
+briefed 0.245 2 1 None None None error: unknown family 'bd_briefed'; available: bd_sublattice, rect
+
+briefed 0.245 2 2 None None None error: unknown family 'bd_briefed'; available: bd_sublattice, rect
+
+briefed 0.245 3 0 None None None error: unknown family 'bd_briefed'; available: bd_sublattice, rect
+
+briefed 0.245 3 1 None None None error: unknown family 'bd_briefed'; available: bd_sublattice, rect
+
+briefed 0.245 3 2 None None None error: unknown family 'bd_briefed'; available: bd_sublattice, rect
+
+briefed 0.25 2 0 None None None error: unknown family 'bd_briefed'; available: bd_sublattice, rect
+
+briefed 0.25 2 1 None None None error: unknown family 'bd_briefed'; available: bd_sublattice, rect
+
+briefed 0.25 2 2 None None None error: unknown family 'bd_briefed'; available: bd_sublattice, rect
+
+briefed 0.25 3 0 None None None error: unknown family 'bd_briefed'; available: bd_sublattice, rect
+
+briefed 0.25 3 1 None None None error: unknown family 'bd_briefed'; available: bd_sublattice, rect
+
+briefed 0.25 3 2 None None None error: unknown family 'bd_briefed'; available: bd_sublattice, rect
+
+plain 0.2 2 0 None None None error: unknown family 'bd_plain'; available: bd_sublattice, rect
+
+plain 0.2 2 1 None None None error: unknown family 'bd_plain'; available: bd_sublattice, rect
+
+plain 0.2 2 2 None None None error: unknown family 'bd_plain'; available: bd_sublattice, rect
+
+plain 0.2 3 0 None None None error: unknown family 'bd_plain'; available: bd_sublattice, rect
+
+plain 0.2 3 1 None None None error: unknown family 'bd_plain'; available: bd_sublattice, rect
+
+plain 0.2 3 2 None None None error: unknown family 'bd_plain'; available: bd_sublattice, rect
+
+plain 0.22 2 0 None None None error: unknown family 'bd_plain'; available: bd_sublattice, rect
+
+plain 0.22 2 1 None None None error: unknown family 'bd_plain'; available: bd_sublattice, rect
+
+plain 0.22 2 2 None None None error: unknown family 'bd_plain'; available: bd_sublattice, rect
+
+plain 0.22 3 0 None None None error: unknown family 'bd_plain'; available: bd_sublattice, rect
+
+plain 0.22 3 1 None None None error: unknown family 'bd_plain'; available: bd_sublattice, rect
+
+plain 0.22 3 2 None None None error: unknown family 'bd_plain'; available: bd_sublattice, rect
+
+plain 0.24 2 0 None None None error: unknown family 'bd_plain'; available: bd_sublattice, rect
+
+plain 0.24 2 1 None None None error: unknown family 'bd_plain'; available: bd_sublattice, rect
+
+plain 0.24 2 2 None None None error: unknown family 'bd_plain'; available: bd_sublattice, rect
+
+plain 0.24 3 0 None None None error: unknown family 'bd_plain'; available: bd_sublattice, rect
+
+plain 0.24 3 1 None None None error: unknown family 'bd_plain'; available: bd_sublattice, rect
+
+plain 0.24 3 2 None None None error: unknown family 'bd_plain'; available: bd_sublattice, rect
+
+plain 0.245 2 0 None None None error: unknown family 'bd_plain'; available: bd_sublattice, rect
+
+plain 0.245 2 1 None None None error: unknown family 'bd_plain'; available: bd_sublattice, rect
+
+plain 0.245 2 2 None None None error: unknown family 'bd_plain'; available: bd_sublattice, rect
+
+plain 0.245 3 0 None None None error: unknown family 'bd_plain'; available: bd_sublattice, rect
+
+plain 0.245 3 1 None None None error: unknown family 'bd_plain'; available: bd_sublattice, rect
+
+plain 0.245 3 2 None None None error: unknown family 'bd_plain'; available: bd_sublattice, rect
+
+plain 0.25 2 0 None None None error: unknown family 'bd_plain'; available: bd_sublattice, rect
+
+plain 0.25 2 1 None None None error: unknown family 'bd_plain'; available: bd_sublattice, rect
+
+plain 0.25 2 2 None None None error: unknown family 'bd_plain'; available: bd_sublattice, rect
+
+plain 0.25 3 0 None None None error: unknown family 'bd_plain'; available: bd_sublattice, rect
+
+plain 0.25 3 1 None None None error: unknown family 'bd_plain'; available: bd_sublattice, rect
+
+plain 0.25 3 2 None None None error: unknown family 'bd_plain'; available: bd_sublattice, rect
+
+dual 0.2 2 0 None None None error: unknown family 'bd_dual'; available: bd_sublattice, rect
+
+dual 0.2 2 1 None None None error: unknown family 'bd_dual'; available: bd_sublattice, rect
+
+dual 0.2 2 2 None None None error: unknown family 'bd_dual'; available: bd_sublattice, rect
+
+dual 0.2 3 0 None None None error: unknown family 'bd_dual'; available: bd_sublattice, rect
+
+dual 0.2 3 1 None None None error: unknown family 'bd_dual'; available: bd_sublattice, rect
+
+dual 0.2 3 2 None None None error: unknown family 'bd_dual'; available: bd_sublattice, rect
+
+dual 0.22 2 0 None None None error: unknown family 'bd_dual'; available: bd_sublattice, rect
+
+dual 0.22 2 1 None None None error: unknown family 'bd_dual'; available: bd_sublattice, rect
+
+dual 0.22 2 2 None None None error: unknown family 'bd_dual'; available: bd_sublattice, rect
+
+dual 0.22 3 0 None None None error: unknown family 'bd_dual'; available: bd_sublattice, rect
+
+dual 0.22 3 1 None None None error: unknown family 'bd_dual'; available: bd_sublattice, rect
+
+dual 0.22 3 2 None None None error: unknown family 'bd_dual'; available: bd_sublattice, rect
+
+dual 0.24 2 0 None None None error: unknown family 'bd_dual'; available: bd_sublattice, rect
+
+dual 0.24 2 1 None None None error: unknown family 'bd_dual'; available: bd_sublattice, rect
+
+dual 0.24 2 2 None None None error: unknown family 'bd_dual'; available: bd_sublattice, rect
+
+dual 0.24 3 0 None None None error: unknown family 'bd_dual'; available: bd_sublattice, rect
+
+dual 0.24 3 1 None None None error: unknown family 'bd_dual'; available: bd_sublattice, rect
+
+dual 0.24 3 2 None None None error: unknown family 'bd_dual'; available: bd_sublattice, rect
+
+dual 0.245 2 0 None None None error: unknown family 'bd_dual'; available: bd_sublattice, rect
+
+dual 0.245 2 1 None None None error: unknown family 'bd_dual'; available: bd_sublattice, rect
+
+dual 0.245 2 2 None None None error: unknown family 'bd_dual'; available: bd_sublattice, rect
+
+dual 0.245 3 0 None None None error: unknown family 'bd_dual'; available: bd_sublattice, rect
+
+dual 0.245 3 1 None None None error: unknown family 'bd_dual'; available: bd_sublattice, rect
+
+dual 0.245 3 2 None None None error: unknown family 'bd_dual'; available: bd_sublattice, rect
+
+dual 0.25 2 0 None None None error: unknown family 'bd_dual'; available: bd_sublattice, rect
+
+dual 0.25 2 1 None None None error: unknown family 'bd_dual'; available: bd_sublattice, rect
+
+dual 0.25 2 2 None None None error: unknown family 'bd_dual'; available: bd_sublattice, rect
+
+dual 0.25 3 0 None None None error: unknown family 'bd_dual'; available: bd_sublattice, rect
+
+dual 0.25 3 1 None None None error: unknown family 'bd_dual'; available: bd_sublattice, rect
+
+dual 0.25 3 2 None None None error: unknown family 'bd_dual'; available: bd_sublattice, rect
+

@@ -178,25 +178,30 @@ def _support_matrix(shifts):
     return rows, monos
 
 
-def _lead_columns(dense):
-    """row -> leading column index (0 means the column 0 ... use row_flags for zeros)."""
+def _lead_columns(dense, monos, order_cols):
+    """row -> leading column (index into the order-sorted columns); zero_rows counted.
+
+    The leading monomial of a row is the largest monomial it contains *in the
+    given order*, and the columns are already sorted by that order, so the
+    leading column is the last nonzero column of the order-sorted row.
+    """
     lead = []
     zero_rows = 0
     for row in dense:
         wid = len(row)
-        last = -1
+        last = 0
+        found = 0
         for c in range(wid):
             if row[c]:
+                found = found + 1
                 last = c
-        if last < 0:
-            last = 0
+        if found == 0:
             zero_rows = zero_rows + 1
         lead.append(last)
     return lead, zero_rows
 
-
 def _row_flags(dense):
-    """True for each row that holds at least one nonzero."""
+    """1 for each row that holds at least one nonzero, else 0."""
     flags = []
     for row in dense:
         has = 0
@@ -205,7 +210,6 @@ def _row_flags(dense):
                 has = 1
         flags.append(has)
     return flags
-
 
 def _first_nonzero_from(row, start):
     """Index of the first nonzero at or after start, or -1."""
@@ -235,50 +239,45 @@ def _propagate(work, claimed, rank, r):
 def _walk_columns(dense, lead, has_row, width, n):
     """status: ok / empty / multi / notlead / short.
 
-    claimed[m] = 1 once column m has a pivot, rank[m] that pivot row, used[m] = 1
-    once row m has served. Elimination only needs (claimed, rank): a row that
-    still holds a nonzero under an already claimed column is cleared by the row
-    sitting there, so the check below sees the true residual.
+    Highest monomial first: the row whose leading monomial is that monomial owns
+    it; the family is triangular when every row is used exactly once and no two
+    rows claim the same leading monomial.
     """
     work = []
     for row in dense:
         work.append(list(row))
     claimed = []
     rank = []
-    used = []
     for m in range(width):
         claimed.append(0)
         rank.append(0)
+    used = []
     for r in range(n):
         used.append(0)
-    status = "ok"
-    free = n
+    groups = []
     for pos in range(width):
-        cand = 0
+        hitters = []
         for r in range(n):
-            if has_row[r] == 0:
-                continue
-            if used[r] == 1:
-                continue
-            if lead[r] == pos:
-                if cand == 0:
-                    cand = r + 1
-        if cand == 0:
+            own = (has_row[r] == 1) and (used[r] == 0) and (lead[r] == pos)
+            if own:
+                hitters.append(r)
+        groups.append(hitters)
+    status = "ok"
+    for pos in range(width):
+        hitters = groups[pos]
+        if len(hitters) == 0:
             status = "empty"
-            break
-        pick = cand - 1
-        if _first_nonzero_from(work[pick], pos) != pos:
-            status = "empty"
-            break
+        if len(hitters) > 1:
+            status = "multi"
+    if status != "ok":
+        return status, claimed, rank, used
+    for pos in range(width):
+        pick = groups[pos][0]
         claimed[pos] = 1
         rank[pos] = pick
         used[pick] = 1
         _propagate(work, claimed, rank, pick)
-        free = free - 1
-    if status == "ok" and free:
-        status = "short"
     return status, claimed, rank, used
-
 
 def _structure_rows(n, lead, monos, order_cols):
     """[(row, pivot monomial)] for a verified leading-monomial map."""
@@ -312,7 +311,7 @@ def _history_diagnostic(shifts, order=None):
         for c in order_cols:
             row.append(rows[r][c])
         dense.append(row)
-    lead, _zero_rows = _lead_columns(dense)
+    lead, _zero_rows = _lead_columns(dense, monos, order_cols)
     has_row = _row_flags(dense)
     work = []
     for row in dense:
@@ -357,17 +356,16 @@ def triangular_structure(shifts, order=None):
     sorted by row. pivot_monomial is that leading monomial under *order* and, when
     the answer is not None, is exactly the entry the diagonal product needs.
 
-    A family is triangular in an order when, walking the columns in that order,
-    each column has exactly one still-live row whose leading monomial it is, and
-    no earlier row keeps a nonzero there. Equivalently: no two rows share a
-    leading monomial, no row reaches past a later row leading monomial, and no
-    column is left without a pivot. Only then does the matrix have a diagonal
-    whose product is the determinant.
+    A family is triangular in an order when the rows can be read as a pivot chain:
+    each row has a leading monomial under that order, no two rows share one, and
+    elimination (highest monomial first) never leaves a live nonzero under an
+    already used leading monomial. Then and only then is det the product of the
+    diagonal entries.
 
-    Returns None (never raises) for a degenerate family: dependent rows, an
-    unreachable column (det = 0), rectangular shifts (not a basis), or no
-    triangular structure in this order. Raises ValueError only for a malformed
-    *order*, a caller error rather than a property of the family.
+    Returns None (never raises) for a degenerate family: dependent rows, a column
+    with no pivot, rectangular shifts (not a basis), or no triangular structure in
+    this order. Raises ValueError only for a malformed *order*, a caller error
+    rather than a property of the family.
 
     order: a permutation of axes, e.g. ("x", "y") or (0, 1); a dict of variable
     power -> coefficient (a weighted order); or a callable (i, j) -> key with
@@ -392,21 +390,24 @@ def triangular_structure(shifts, order=None):
     if n != width:
         return None        # rectangular or ragged: a shift table is not a basis
     order_cols = _sort_columns(monos, order)
+    keyed = []
+    for c in order_cols:
+        keyed.append(monos[c])
     dense = []
     for r in range(n):
         row = []
         for c in order_cols:
             row.append(rows[r][c])
         dense.append(row)
-    lead, zero_rows = _lead_columns(dense)
-    has_row = _row_flags(dense)
-    status, claimed, rank, used = _walk_columns(dense, lead, has_row, width, n)
-    if zero_rows != 0:
+    lead, zero_rows = _lead_columns(dense, monos, order_cols)
+    status, claimed, rank, used = _walk_columns(dense, lead, _row_flags(dense), width, n)
+    ok = (zero_rows == 0) and (status == "ok")
+    if not ok:
         return None
-    if status != "ok":
-        return None
-    return _structure_rows(n, lead, monos, order_cols)
-
+    out = []
+    for r in range(n):
+        out.append((r, keyed[lead[r]]))
+    return out
 
 def log2_det_analytic(instance, shifts, order=None):
     """log2 det(L) from the diagonal, when the family is triangular under *order*.

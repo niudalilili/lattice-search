@@ -543,6 +543,80 @@ class TestCommonFactorRecovery(unittest.TestCase):
         self.assertGreaterEqual(len(ry), 1)
 
 
+class TestHighMPowerRecovery(unittest.TestCase):
+    """Regression: m = 4 / 5 (and up) must recover, via the L^p common factor.
+
+    Measured (512-bit, delta = 0.16, t = 0): the vanishing subset's gcd is the
+    SAME linear factor raised to a power, with alpha/beta identical for every m:
+
+        m=3,4  p=1   m=5  p=2   m=6  p=3   m=7  p=4   m=8  p=5     (p = max(1, m-4))
+
+    verify._via_factor_root reads alpha, beta as exact p-th roots of the
+    x^p y^p and x^p coefficients, then y0 = (beta+1)/alpha.
+    """
+
+    def _run(self, m, bits=256, delta=0.16, seed=1):
+        from lattice_search import family_bd
+        inst, secret = instance_mod.gen_rsa(bits=bits, delta=delta, seed=seed)
+        shifts = family_bd.gen_bd(inst.N, inst.e, m=m, t=0)
+        rows, monos = build_matrix(inst, shifts)
+        return inst, secret, rows, monos
+
+    def test_m4_recovers(self):
+        inst, secret, rows, monos = self._run(4)
+        got = verify.recover_factors(inst, rows, monos, count=8)
+        self.assertIsNotNone(got, msg="m=4 must recover")
+        self.assertEqual(got[0] * got[1], inst.N)
+        self.assertEqual({got[0], got[1]}, {secret.p, secret.q})
+
+    def test_m5_recovers(self):
+        inst, secret, rows, monos = self._run(5)
+        got = verify.recover_factors(inst, rows, monos, count=8)
+        self.assertIsNotNone(got, msg="m=5 must recover")
+        self.assertEqual({got[0], got[1]}, {secret.p, secret.q})
+
+    def test_gcd_is_the_same_linear_factor_raised_to_a_power(self):
+        """The structural claim behind the fix, checked at m=4 and m=5."""
+        import sympy as sp
+        x, y = sp.symbols("x y")
+        seen = {}
+        for m, p_expected in ((4, 1), (5, 2)):
+            inst, secret, rows, monos = self._run(m)
+            polys, _ = verify._short_polys(inst, rows, monos, count=8)
+            hs = [sp.Poly(verify._to_sympy_expr(h, x, y), x, y) for h in polys]
+            van = [i for i in range(len(hs))
+                   if verify.check_integer_root(polys[i], secret.k,
+                                                secret.p + secret.q)]
+            self.assertGreaterEqual(len(van), 2)
+            g = hs[van[0]]
+            for i in van[1:]:
+                g = sp.gcd(g, hs[i])
+            self.assertEqual(g.total_degree(), 2 * p_expected,
+                             msg=f"m={m}: expected degree {2*p_expected}")
+            # alpha, beta are the SAME across m
+            P = sp.Poly(g, x, y)
+            p_pow = P.total_degree() // 2
+            c_pp = int(P.coeff_monomial(x ** p_pow * y ** p_pow))
+            c_xp = int(P.coeff_monomial(x ** p_pow))
+            alpha = verify.iroot_exact(abs(c_pp), p_pow)
+            beta = verify.iroot_exact(abs(c_xp), p_pow)
+            self.assertIsNotNone(alpha, msg=f"m={m}: alpha is an exact p-th power")
+            self.assertIsNotNone(beta, msg=f"m={m}: beta is an exact p-th power")
+            seen[m] = (alpha, beta)
+        self.assertEqual(seen[4], seen[5],
+                         msg="alpha, beta must be identical across m")
+
+    def test_iroot_exact(self):
+        self.assertEqual(verify.iroot_exact(8, 3), 2)
+        self.assertEqual(verify.iroot_exact(9, 2), 3)
+        self.assertIsNone(verify.iroot_exact(10, 3))
+        self.assertEqual(verify.iroot_exact(0, 2), 0)
+        self.assertEqual(verify.iroot_exact(7, 1), 7)
+        # RSA-sized: no float overflow
+        big = (10 ** 60) ** 5
+        self.assertEqual(verify.iroot_exact(big, 5), 10 ** 60)
+
+
 class TestGate2Helper(unittest.TestCase):
     def test_dimension_sweep_passthrough(self):
         rows = verify.gate2_dimension_sweep(lambda d: -float(d), dims=(20, 40))

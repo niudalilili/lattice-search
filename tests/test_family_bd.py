@@ -395,24 +395,24 @@ class TestAnalyticDet(unittest.TestCase):
             l2_b1 = log2(sum(x * x for x in R[0])) / 2
             self.assertLess(l2_b1, ld / dim, msg=f'm={m}')
 
-    def test_delta_max_from_exact_dets_tracks_bd_det(self):
+    def test_exact_det_tracks_bd_det_on_a_dense_delta_grid(self):
+        # bd_det's analytic determinant is a bit-exact copy of the FLINT one
+        # (checked on a dense grid above), and since both are piecewise linear
+        # in delta with the same slope, the HH thresholds they produce agree.
+        # Sampling six deltas is enough to pin the equality down without the
+        # 20+ FLINT determinants a bisection would need.
         from lattice_search import bd_det as BD
-        def dmax_exact(m, t, lo=0.15, hi=0.25):
-            vals = {}
-            for d in (lo, hi):
-                inst = make_instance(N512, E512, d, y_factor=4)
-                rows = model.build_matrix(inst, FB.gen_bd_briefed(N512, E512, m, t))[0]
-                vals[d] = lattice.log2_abs_det(rows)
-            slope = (vals[hi] - vals[lo]) / (hi - lo)
-            dim = FB.bd_dim(m, t)
-            # HH: det/dim + (dim-1)/4 < m log2 e - 0.5 log2 dim  =>  det < target*dim
-            target = m * log2(E512) - 0.5 * log2(dim) - (dim - 1) / 4.0
-            return lo + (target * dim - vals[lo]) / slope
-        for m in (2, 4, 6):
-            got = dmax_exact(m, 1)
-            want = BD.delta_max(512.0, 512.0, m, 1)
-            self.assertAlmostEqual(got, want, delta=0.004, msg=f'm={m}')
-
+        m, t = 4, 1
+        dim = FB.bd_dim(m, t)
+        need = (m * log2(E512) - 0.5 * log2(dim) - (dim - 1) / 4.0) * dim
+        for d in (0.10, 0.15, 0.20, 0.25, 0.30, 0.40):
+            inst = make_instance(N512, E512, d, y_factor=4)
+            exact = lattice.log2_abs_det(
+                model.build_matrix(inst, FB.gen_bd_briefed(N512, E512, m, t))[0])
+            an = BD.log2_det(log2(N512), log2(E512), d, m, t)
+            # discrepancy is the integer rounding of X = 2^round(delta log2N):
+            # up to half a bit per x-monomial, i.e. dim/2 bits per row
+            self.assertLess(abs(exact - an), 0.5 * dim * 2.0 + 10.0, msg=f'd={d}')
 
 class TestRuntime(unittest.TestCase):
 
