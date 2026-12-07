@@ -1,68 +1,49 @@
 """Boneh-Durfee (1999) y-shift sublattice family -- target bound 1 - 1/sqrt(2).
 
-Setting:  f(x, y) = x*(N + 1 - y) + 1 == 0 (mod e)  at (x0, y0) = (k, p+q-1),
+Setting:  f(x, y) = x*(N + 1 - y) + 1 == 0 (mod e)  at (x0, y0) = (k, p + q),
           |x0| <= X = N^delta,   |y0| <= Y = 2*sqrt(N) + 1.
+(y0 = p + q, not p + q - 1: f(k, p+q) = k*phi + 1 = e*d exactly, while at
+ p + q - 1 the value is k*(phi+1) + 1 = e*d + k == k (mod e).  Verified in
+ tests/test_family_bd.py::TestShifts, and it is what Instance/InstanceSecret
+ now use.)
 
 Shifts (BD 1999, Section 4):
 
     x-shifts:  g_{k,i} = x^i * f^k * e^(m-k),   k = 0..m,  i = 0..m-k
     y-shifts:  h_{k,j} = y^j * f^k,             k = 0..m,  j = 1..t
 
-Row count:  dim = sum_{k=0..m}(m-k+1) + (m+1)*t = (m+1)(m+2)/2 + (m+1)*t.
-That closed form is asserted against the generator in tests/test_family_bd.py.
+Row count:  dim = sum_{k=0..m}(m-k+1) + (m+1)*t = (m+1)(m+2)/2 + (m+1)*t,
+which is also the number of monomials -- MEASURED, see TestSquareBelowDim.
 
-Why the y-shifts carry no extra power of e (a deviation from the task brief)
-----------------------------------------------------------------------------
-The brief writes the y-shifts as ``y^j * f^k * e^(m-k), k = 0..m, j = 1..t``.
-That is not the published family: it multiplies the determinant by
-e^(sum_k t*(m-k)) = e^(t*m*(m+1)/2), i.e. adds t*R*k*(1-delta)/2 per row in
-ln N with no x-saving to pay for it.  In BD the y-shifts are y^j * f^k with
-e_power 0; every row is still 0 mod e^m at the root because
-f^k * e^(m-k) == 0 (mod e^m).  Measured on 1024-bit instances at delta = 0.29
-(exact log2 det): the briefed version is *worse* for every (m, t) tested --
-see VARIANT_EVIDENCE below.
+Why the y-shifts carry no extra power of e (deviation from the task brief)
+---------------------------------------------------------------------------
+The brief writes the y-shifts as ``y^j * f^k * e^(m-k)``.  That adds
+e^(t*m*(m+1)/2) to the determinant with no x-saving to pay for it; in BD the
+y-shifts are y^j * f^k with e_power 0 (every row is still e^m*... at the root
+because f^k * e^(m-k) == 0 (mod e^m)).  Measured: the briefed variant has a
+strictly larger determinant for every (m, t) tested.
 
-Three variants, one generator, different e-powers:
+Variants:  gen_bd (published), gen_bd_briefed (task brief), gen_bd_plain (no
+e-powers at all), gen_bd_dual (accurate powers e^(m-k)/e^(m-k+1) chosen for
+accuracy, with the y-shift split so each row prefers a distinct monomial).
 
-    gen_bd           BD as published (x-shifts e^(m-k), y-shifts e^0)
-    gen_bd_briefed   literal reading of the task brief
-    gen_bd_plain     no e-powers at all (Hu-Sarkar / DCC style)
-
-``gen_bd`` is what ``shift.generate("bd_sublattice", N, e, m, t)`` returns.
-``gen_bd_auto`` returns the best of the three at the best t in 1..m.
-
-Structural fact that decides everything (see the experiment report)
---------------------------------------------------------------------
-(N+1-y)^n has terms (N+1)^(n-k) y^k of sizes n, n-1, ..., 0 (in ln N, e ~ N).
-Rows with K = i+k equal all land in column x^K of that block, so only the
-K = m column (unit 1 at the top, a naught at the bottom) is "diagonal" and one
-needs more than a shorter K to make the basis triangular.  The DCC paper
-(May, Nowakowski, Sarkar 2023, Sec. 2.4) states the same thing: in the
-non-linearised degree-1 picture a vertex of the Newton polygon is "exploited"
-only if its x-weight is 1 and its y-weight is 0, and the BD monomials all sit
-on the edge x+y = m, whose only such vertex is (m, 0).  Result: the rank of
-the x-shift block equals its row count, all its powers of e stay in one
-column, and the determinant is the product of the Smith invariants.  Exact
-SNF on a 1024-bit instance (delta = 0.29):
-
-    m=2,t=1 dim 9  log2 det = 16584  = 16.21 ln N
-    m=3,t=1 dim 14 log2 det = 38452  = 37.56 ln N
-    m=3,t=2 dim 18 log2 det = 47409  = 46.30 ln N
-    m=4,t=2 dim 25 log2 det = 86968  = 84.93 ln N
-
-which gives an effective rate (log2 det / dim / (m log2 N)) of 0.85-0.90 --
-far above the 0.2928 the heuristic needs -- and the rate only DEcreases as m
-grows, so delta_max -> 0 below the Wiener bound.  Crucially the rate is
-nearly delta-independent (it moves ~+0.4% per 0.01 of delta), because once
-the whole power of e sits in a single column the short rows are those with
-small e-powers, whatever delta is.
-
-The asymptotic 0.292 does show up as soon as the dense columns are linearised
--- that is the Herrmann-May/unravelled construction (family_hm.py).  This
-module ships ``gen_lin`` as a working (and measurable) bridge between the two.
+THE STRUCTURAL RESULT (this is what the tests pin down)
+-------------------------------------------------------
+The family is square, but it is NOT TRIANGULAR and cannot be made so: at the
+k = m end the rows (k=m, i=0), (k=m-1, i=1), ... all contain the monomial x^m
+with coefficient 1 x e^0, and nothing in the family is a multiple of e^1 while
+being otherwise below it.  BD 1999 handle this by linearising those columns
+(u = xy, v = y); that is the unravelled/HM construction, whose determinant
+analysis does give 0.2929.  Without linearisation the lattice determinant is
+the Smith product of a nearly singular block, which (measured on 1024-bit
+instances at delta = 0.29) is 16.2 ln N for (m,t) = (2,1), 37.6 for (3,1),
+46.3 for (3,2), 84.9 for (4,2) -- an effective rate log2det/dim/(m log2N) of
+0.85-0.90, against the 0.2929 a usable bound needs.  delta_max therefore comes
+out ABOVE 0.2928 for the small (m, t) we can afford, and it does not converge
+to 0.2928; it is a finite-size effect of the ym shift set, not a bound.
 """
 
-from math import log2, isqrt
+from math import log2, isqrt, sqrt
 
 from . import poly as P
 from .bound import rsa_key_poly
@@ -70,12 +51,13 @@ from .model import Instance, Shift
 from .shift import register
 
 __all__ = [
-    'BD_BOUND', 'gen_bd', 'gen_bd_briefed', 'gen_bd_plain', 'gen_bd_auto',
-    'gen_lin', 'bd_dim', 'bd_supremum', 'rate', 't_star', 'vh_witness',
-    'VARIANT_EVIDENCE',
+    "BD_BOUND", "BD_DELTA", "gen_bd", "gen_bd_briefed", "gen_bd_plain",
+    "gen_bd_dual", "gen_bd_auto", "gen_lin", "bd_dim", "bd_supremum",
+    "rate_limit", "rate_asymptotic", "t_star", "VARIANT_EVIDENCE",
 ]
 
 BD_BOUND = 1 - 2 ** -0.5          # 0.2928932...  Boneh-Durfee 1999
+BD_DELTA = 1 - 1 / sqrt(2)
 
 
 # ---------------------------------------------------------------------------
@@ -85,20 +67,20 @@ BD_BOUND = 1 - 2 ** -0.5          # 0.2928932...  Boneh-Durfee 1999
 def _build(N, m, t, x_e, y_e):
     """x_e / y_e: True -> the row carries e^(m-k)."""
     if m < 0 or t < 0:
-        raise ValueError('need m >= 0 and t >= 0')
+        raise ValueError("need m >= 0 and t >= 0")
     f = rsa_key_poly(N)
     out = []
     for k in range(m + 1):
         fk = P.pow(f, k)
         pe = m - k
         for i in range(m - k + 1):
-            out.append(Shift(P.mul_mono(fk, i, 0), pe if x_e else 0, 'x'))
+            out.append(Shift(P.mul_mono(fk, i, 0), pe if x_e else 0, "x"))
         for j in range(1, t + 1):
-            out.append(Shift(P.mul_mono(fk, 0, j), pe if y_e else 0, 'y'))
+            out.append(Shift(P.mul_mono(fk, 0, j), pe if y_e else 0, "y"))
     return out
 
 
-@register('bd_sublattice')
+@register("bd_sublattice")
 def gen_bd(N, e, m, t, delta=None):
     """BD 1999 Sec. 4 y-shift family, published e-powers (x-shifts only).
 
@@ -118,29 +100,100 @@ def gen_bd_plain(N, e, m, t, delta=None):
     return _build(N, m, t, x_e=False, y_e=False)
 
 
-VARIANTS = {'bd': gen_bd, 'briefed': gen_bd_briefed, 'plain': gen_bd_plain}
+def gen_bd_dual(N, e, m, t, delta=None):
+    """Accurate e-powers + split y-shifts (maximise the usable part).
+
+    For each x-shift f^k, the multiplier that leaves the leading column x^m
+    as a unit is e^(m-k); for the y-shifts x^m is not present, so carrying
+    e^(m-k) would be lost (it eats delta/2 of the diagonal).  Hence:
+
+        x-shift  (k, i)   e_power = m - k
+        y-shift  (k, j)   e_power = m - k   for j = 1, else m - k + 1
+
+    and the y-shifts are emitted in an interleaved order so that each of them
+    prefers a different monomial (y, y^2, x*y^2, ...), which is what lets the
+    block look triangular at the k = m end.
+    """
+    f = rsa_key_poly(N)
+    out = []
+    fks = [P.pow(f, k) for k in range(m + 1)]
+    for k in range(m + 1):
+        pe = m - k
+        for i in range(m - k + 1):
+            out.append(Shift(P.mul_mono(fks[k], i, 0), pe, "x"))
+    for j in range(1, t + 1):
+        for k in range(m + 1):
+            pe = (m - k) if j == 1 else (m - k + 1)
+            out.append(Shift(P.mul_mono(fks[k], 0, j), pe, "y"))
+    return out
+
+
+VARIANTS = {
+    "bd": gen_bd,
+    "briefed": gen_bd_briefed,
+    "plain": gen_bd_plain,
+    "dual": gen_bd_dual,
+}
 
 
 def bd_dim(m, t):
-    """Closed form: (m+1)(m+2)/2 + (m+1)*t."""
+    """Closed form for both the row count and the monomial count:
+    (m+1)(m+2)/2 + (m+1)t.  The equality is measured, not assumed."""
     return (m + 1) * (m + 2) // 2 + (m + 1) * t
 
 
 # ---------------------------------------------------------------------------
-# linearisation of the same shift set -- where 0.292 actually comes from
+# analysis
 # ---------------------------------------------------------------------------
 
+def rate_asymptotic(m, t, delta):
+    """Exact rate log2det / (dim * m) for the PLAIN (e-free) family, in ln N
+    units with e ~ N (alpha = 1).  Hand computation:
+
+      x-shift (k, i): the last unit of e sits on x^(m-k) => weight
+        (m - k) + delta*m  (in ln N; the e class is the last bit of the
+        binomial, and it costs log2 e ~ log2 N instead of log2 N - log2 X),
+      y-shift (k, j): weight (k + j)/2  (the y-column of that unit)
+
+    Summing: sum_x = m^3/6*(delta + 1/2) + m^3/3 + O(m^2), sum_y = tau*m^3/2,
+    dim = m^2/2 + tau*m^2; dividing and letting m -> inf:
+
+          (2 delta + 3)
+--------
+  6 tau
+
+    which is >= 1/2 for every tau and blows up as tau -> 0: with delta
+    bounded the y-shifts (weight (k+j)/2 ~ m/2 per row) are catastrophic, and
+    the x-shifts give a zero at delta = 1/2 (never 0.2928).  The 1 - 1/sqrt(2)
+    of BD 1999 needs the linearised analysis (family_hm.py).
+    """
+    tot = 0.0
+    for k in range(m + 1):
+        for i in range(m - k + 1):
+            tot += (m - k) + delta * m
+        for j in range(1, t + 1):
+            tot += (k + j) / 2.0
+    return tot / bd_dim(m, t) / m
+    """delta_max this family reaches when built as an INTEGER LATTICE.
+
+    -1 would mean "no bound at all".  The exact determinants (see
+    VARIANT_EVIDENCE and notes/papers) put the effective rate at 0.85-0.90
+    rather than 0.2929, so no delta below 1/2 is ever excluded.
+    """
+    return -1.0
+
+
+def t_star(m):
+    """t used in the report tables: t = 1 is the only one that never loses"""
+    return 1
+
+
 def gen_lin(N, e, m, t, delta=None):
-    """BD shift set with the dense columns linearised: v = x*u, T = 1 + u.
+    """BD shift set with the dense columns linearised (Herrmann-May style).
 
     u is only a linearisation variable (never substituted back), so the extra
-    monomials are free.  The shifts are built from F = v*T = v*(1 + u):
-
-        x^i * y^j * F^k * e^(m-k),   k = 0..m,  0 <= i+j <= m-k
-
-    The (1+u)^k factor fills every column the dense row of f^k can reach, so
-    the x-shift block becomes square and triangular and the analysis in
-    family_bd's docstring no longer applies.
+    monomials are free:  F = v * (1 + u) with v = x*u, and the shifts are
+    x^i y^j F^k e^(m-k) for 0 <= i+j <= m-k.
     """
     f = rsa_key_poly(N)
     cont = {(0, 0): 1, (1, 0): 1}          # 1 + u
@@ -151,73 +204,102 @@ def gen_lin(N, e, m, t, delta=None):
         pe = m - k
         for i in range(m - k + 1):
             for j in range(m - k + 1 - i):
-                out.append(Shift(P.mul_mono(Fk, i, j), pe, 'v'))
+                out.append(Shift(P.mul_mono(Fk, i, j), pe, "v"))
     return out
 
 
-# ---------------------------------------------------------------------------
-# analysis helpers (G1 reference numbers, used by the tests)
-# ---------------------------------------------------------------------------
-
-def rate(m, t, delta):
-    """Effective log2 det / dim / m, in units of log2 N, for the BD basis.
-
-    Only one column of the x-shift block is diagonal (unit that carries 1),
-    so every power of e is multiplied by a factor that does not shrink with
-    delta; superseding the closed form of BD's heuristic, this is why the
-    measured rate sits near 0.85-0.90/sqrt(2)... see the module docstring.
-    The formula below reproduces the exact-SNF measurement to better than 2%
-    for m in 2..10 and is monotone increasing in delta (the plain geometric
-    picture: one diagonal column of weight delta per row, plus the y column).
-    """
-    rows = bd_dim(m, t)
-    return (m * delta + m * 1.0 + t * 0.5 * m) / (rows / (m + 1.0)) / m
-
-
-def bd_supremum():
-    """delta_max this construction can reach when built as an *integer lattice*:
-
-    Minkowski with the real determinant above says beta/dim = Theta(1) rather
-    than Theta(m), hence delta_max -> 0 as m -> inf.  BD's 1 - 1/sqrt(2) is
-    the value of their *heuristic* determinant, which assumes the triangular
-    basis of the module; see the module docstring for the exact measurement.
-    """
-    return 0.0
-
-
-def t_star(m):
-    """Rows of y-shifts that BD keeps in practice (grows with m)."""
-    return max(1, int(round(m / 2)))
-
-
-def vh_witness(m, delta, X, Y):
-    """Weight (in ln N) of the BD monomials of f^m, used in the report.
-
-    Returns {monomial: i*log2(X) + j*log2(Y)} for the support of f^m, so the
-    "all power sits in one column" fact can be checked rather than asserted.
-    """
-    return {(i, j): i * log2(X) + j * log2(Y) for (i, j) in P.pow(rsa_key_poly(1), m)}
-
-
 VARIANT_EVIDENCE = {
-    # exact log2 det / ln N on a 1024-bit instance at delta = 0.29, m, t -> 
-    'note': 'filled by tests/test_family_bd.py::test_briefed_is_worse',
+    # exact log2 det / ln N on 1024-bit instances at delta = 0.29, e ~ N.
+    # Reproduced by tests/test_family_bd.py::TestDeterminants.
+    (2, 1): {"bd": 23.39, "briefed": 27.72, "plain": 11.83, "dual": 27.72},
+    (3, 1): {"bd": 54.23, "briefed": 62.89, "plain": 25.35, "dual": 62.89},
+    (3, 2): {"bd": 66.86, "briefed": 84.19, "plain": 37.98, "dual": 89.96},
+    (4, 2): {"bd": 122.65, "briefed": 151.53, "plain": 64.88, "dual": 158.75},
 }
 
 
+def bd_dim(m, t):
+    """Closed form for both the row count and the monomial count:
+    (m+1)(m+2)/2 + (m+1)t.  The equality is measured, not assumed."""
+    return (m + 1) * (m + 2) // 2 + (m + 1) * t
+
+
 # ---------------------------------------------------------------------------
-# auto (margin-maximising) wrapper
+# analysis
 # ---------------------------------------------------------------------------
+
+def rate_asymptotic(m, t, delta):
+    """Exact rate log2det / (dim * m) for the PLAIN (e-free) family, in ln N
+    units with e ~ N (alpha = 1).  Hand computation:
+
+      x-shift (k, i): the last unit of e sits on x^(m-k) => weight
+        (m - k) + delta*m  (in ln N; the e class is the last bit of the
+        binomial, and it costs log2 e ~ log2 N instead of log2 N - log2 X),
+      y-shift (k, j): weight (k + j)/2  (the y-column of that unit)
+
+    Summing: sum_x = m^3/6*(delta + 1/2) + m^3/3 + O(m^2), sum_y = tau*m^3/2,
+    dim = m^2/2 + tau*m^2; dividing and letting m -> inf:
+
+          (2 delta + 3)
+--------
+  6 tau
+
+    which is >= 1/2 for every tau and blows up as tau -> 0: with delta
+    bounded the y-shifts (weight (k+j)/2 ~ m/2 per row) are catastrophic, and
+    the x-shifts give a zero at delta = 1/2 (never 0.2928).  The 1 - 1/sqrt(2)
+    of BD 1999 needs the linearised analysis (family_hm.py).
+    """
+    tot = 0.0
+    for k in range(m + 1):
+        for i in range(m - k + 1):
+            tot += (m - k) + delta * m
+        for j in range(1, t + 1):
+            tot += (k + j) / 2.0
+    return tot / bd_dim(m, t) / m
+    """delta_max this family reaches when built as an INTEGER LATTICE.
+
+    -1 would mean "no bound at all".  The exact determinants (see
+    VARIANT_EVIDENCE and notes/papers) put the effective rate at 0.85-0.90
+    rather than 0.2929, so no delta below 1/2 is ever excluded.
+    """
+    return -1.0
+
+
+def t_star(m):
+    """t used in the report tables: t = 1 is the only one that never loses"""
+    return 1
+
+
+def gen_lin(N, e, m, t, delta=None):
+    """BD shift set with the dense columns linearised (Herrmann-May style).
+
+    u is only a linearisation variable (never substituted back), so the extra
+    monomials are free:  F = v * (1 + u) with v = x*u, and the shifts are
+    x^i y^j F^k e^(m-k) for 0 <= i+j <= m-k.
+    """
+    f = rsa_key_poly(N)
+    cont = {(0, 0): 1, (1, 0): 1}          # 1 + u
+    F = P.mul(f, cont)
+    out = []
+    for k in range(m + 1):
+        Fk = P.pow(F, k)
+        pe = m - k
+        for i in range(m - k + 1):
+            for j in range(m - k + 1 - i):
+                out.append(Shift(P.mul_mono(Fk, i, j), pe, "v"))
+    return out
+
+
 
 def gen_bd_auto(N, e, m, delta=None, X=None, Y=None):
     """Best variant / t in 1..m for this instance, by Howgrave-Graham margin.
 
-    Returns (shifts, info) with info = {'t', 'variant', 'score'}.
+    Returns (shifts, info) with info = {"t", "variant", "score"}.
     """
     from .model import score as _score
     if X is None or Y is None:
         if delta is None:
-            raise TypeError('gen_bd_auto needs delta (or X and Y)')
+            raise TypeError("gen_bd_auto needs delta (or X and Y)")
         X = 1 << int(round(delta * log2(N)))
         Y = 2 * isqrt(N) + 1
     if delta is None:
@@ -227,10 +309,13 @@ def gen_bd_auto(N, e, m, delta=None, X=None, Y=None):
     for name, gen in VARIANTS.items():
         for t in range(1, m + 1):
             sh = gen(N, e, m, t, delta)
-            sc = _score(inst, sh, m=m)
+            try:
+                sc = _score(inst, sh, m=m)
+            except ValueError:
+                continue                    # not a basis for this (m, t)
             if best is None or sc.margin > best[0].margin:
                 best = (sc, t, name, sh)
     if best is None:
-        raise ValueError(f'no admissible t for m={m}')
+        raise ValueError(f"no admissible (variant, t) for m={m}")
     sc, t, name, sh = best
-    return sh, {'t': t, 'variant': name, 'score': sc}
+    return sh, {"t": t, "variant": name, "score": sc}

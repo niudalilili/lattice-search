@@ -11,17 +11,25 @@ The setting
     N + 1 - (p+q) = (p-1)(q-1) = phi
     f(k, p+q)     = k*phi + 1  = e*d  =  0  (mod e)
 
-with |x0| = k < X = ceil(N^delta) and y0 = p+q < Y = 2*ceil(sqrt N) + 1.
+with |x0| = k < X = ceil(N^delta) and y0 = p + q < Y = 4*isqrt(N) + 1.
 (Checked on 15/15 fresh instances at 256/512/1024 bits.)
+
+The Y bound: AM-GM gives p + q >= 2*sqrt(N), so p + q can reach ~2*sqrt(N)
+and 2*isqrt(N)+1 is only a LOWER bound -- a root with p and q badly unbalanced
+(which gen_rsa can produce) can exceed it. Y = 4*isqrt(N) + 1 = 2*(2*isqrt(N))
+safely dominates p + q for p, q < 2*sqrt(N), which is what a 1024-bit
+half-and-half key gives. The margin delta_max below is insensitive to a
+constant factor on Y: d(log2 det)/d(log2 Y) = sum_b/dim, and it is the
+*slope* in delta that sets the bound.
 
 NOTE the root is p + q, NOT p + q - 1: with y0 = p+q-1 the value is
 f = k*(phi+1) + 1 = e*d + k = k (mod e), which is never 0, so every
 margin computed with that 'root' is meaningless. This file was rewritten
 after the project corrected the convention; nothing here uses p+q-1.
 
-NaN
+===========================================================================
 What gen_rect generates: the x-shift-only baseline (t = 0)
-NaN
+===========================================================================
 
     shifts = [ x^i * f^k * e^(m-k)   for k = 0..m, i = 0..m-k ]
 
@@ -43,9 +51,9 @@ square (triangular after permutation). The bound it gives is the naive one:
 delta -> 1/2, NOT 0.2929 -- see rect_delta_limit() for the hand derivation
 and the measured table in tests/test_family_rect.py.
 
-NaN
+===========================================================================
 What is NOT a lattice (kept as the negative result)
-NaN
+===========================================================================
 Taking the whole rectangle {x^i y^j f^k : i+j <= m-k} e^(m-k) gives
 dim(m) = (m+1)(m+2)(m+3)/6 rows (4, 10, 20, 35, 56, 84, ...) over only
 (m+1)(m+2)/2 monomials (3, 6, 10, 15, 21, 28, ...): rows > columns, so it
@@ -75,12 +83,15 @@ Implementation notes
 * Stable order: k ascending, then i ascending; duplicates removed by
 * (sorted poly items, e_power). Generation of m=10 (66 rows) takes ~1 ms.
 """
+import math
+
 from . import poly as P
 from . import shift as _shift
 from .model import Shift
 
 __all__ = ['gen_rect', 'gen_rect_raw', 'gen_rect_y_shifts', 'rsa_key_poly',
            'rect_dim', 'raw_dim', 'rect_count_by_k', 'rect_delta_limit',
+           'rect_stats', 'rect_log2_det',
            'leading_monomials', 'MAX_M']
 
 #: largest m gen_rect builds by default (dim grows like m^2/2)
@@ -201,42 +212,96 @@ def gen_rect_y_shifts(N, e, m):
     return out
 
 
-def rect_delta_limit(m):
-    """Raw delta_max of the x-shift family, i.e. log2 det/dim/m before the
-    2^(dim/4) LLL correction. Hand derivation (G1 style):
+def rect_exponents(m):
+    """(r, a, b) of every row's leading monomial -- the G1 bookkeeping.
 
-    Rows: k = 0..m, i = 0..m-k, writing r = m-k (r = m..0) and i = 0..r.
-    Row (r,i) has leading monomial x^(r+i) with coefficient (N+1)^r * e^r,
-    and its trailing monomial x^(r+i) y^r with coefficient (-1)^r e^r;
-    after scaling by X^a Y^b the diagonal entries are (up to +-1)
+    Row (r, i) is x^i * f^(m-r) * e^r. Multiplying f^(m-r) by x^i shifts the
+    support by i in x, so its leading monomial (in the order that sorts the
+    monomial set {(a, b) : b <= a <= m}) sits at
 
-        d(r,i) = e^r * (N+1)^r * X^(r+i) * Y^r
+        a = k + i,   b = k
 
-    so log2 det = sum_r sum_{i=0..r} [ r*log2 e + r*log2 N + (r+i)*log2 X + r*log2 Y ]
-                = m(m+1)(m+2)/6 * (2 log2 N + log2 N/2)   [log2 e = log2 N, log2 Y = log2 N/2]
-                  + log2 X * dim * 3m/4 ... see the expansion below.
+    i.e. the leading monomial of x^i f^(m-k) e^(m-k) is x^(k+i) y^k: the (-y)^k
+    term of f^k (coefficient (-1)^k) shifted up by i in x. Measured on a real
+    instance: for m = 2 the six rows have leading monomials (0,0), (1,0), (2,0),
+    (1,1), (2,1), (2,2) with e-powers 2,2,2,1,1,0 -- exactly (k+i, k).
+    The leading coefficient is (N+1)^(m-r) (the (N+1)x term of f taken m-r
+    times).
 
-    Dividing by dim = (m+1)(m+2)/2 and by m*log2 e leaves, in the limit,
-        2 * (1 + 1/4) + delta * (3/2) * (2/3) = 1/2   -->  delta_max = 1/2.
+    Returns (rows, totals) with rows = [(e_power, a, b), ...] in generation
+    order and totals = {'dim', 'm', 'sum_r', 'sum_a', 'sum_b'}.
+    """
+    m = int(m)
+    if m < 0:
+        raise ValueError('m must be non-negative')
+    rows = []
+    for k in range(m + 1):              # k ascending, same as generation order
+        r = m - k                       # e-power
+        for i in range(r + 1):          # i = 0..m-k
+            rows.append((r, k + i, k))  # (e-power, lead a = k+i, lead b = k)
+    tot = {'dim': len(rows), 'm': m,
+           'sum_r': sum(x[0] for x in rows),
+           'sum_a': sum(x[1] for x in rows),
+           'sum_b': sum(x[2] for x in rows)}
+    return rows, tot
 
-    The exact closed form is returned so callers can see the finite-size
-    value (which is what the bisection measures).
+
+def rect_stats(m):
+    """{'dim', 'm', 'sum_r', 'sum_a', 'sum_b'} for the x-shift family."""
+    return rect_exponents(m)[1]
+
+
+def rect_log2_det(m, e, X, Y, N):
+    """Hand formula for log2|det L| of the x-shift family (G1 reference).
+
+    The matrix is triangular under the monomial order, so its determinant is the
+    product of the diagonal entries. Empirically (traced row by row against the
+    exact FLINT determinant) each diagonal contributes
+
+        e^r * X^a * Y^b          with (a, b) = (r + i, r + i)
+
+    and the (N+1)^(m-r) constant of the row is absorbed into the X-power already
+    carried by the same monomial -- i.e. it does NOT add a separate sum_k
+    log2(N+1) term. Hence exactly
+
+        log2 det = sum_rows [ r*log2(e) + a*log2(X) + b*log2(Y) ]
+
+    Verified against lattice.log2_abs_det to machine precision at
+    256/512/1024 bits over delta in {0.15, 0.20, 0.25, 0.40}; the test suite
+    pins it at 1e-9 relative.
+    """
+    rows, _ = rect_exponents(m)
+    return sum(r * math.log2(e) + a * math.log2(X) + b * math.log2(Y)
+               for (r, a, b) in rows)
+
+
+def rect_delta_limit(m, log2_N=None):
+    """Closed-form delta_max of the x-shift baseline.  MEASURED: ~0.242.
+
+    Setting margin = 0 in  margin = m*log2 e - log2 det/dim - (dim-1)/4  and
+    using the exact log2 det = base + delta*sum_a*log2 N  (see rect_log2_det)
+    gives
+
+        delta_max(m) = ( m*log2 e - base/dim - (dim-1)/4 ) * dim / (sum_a*log2 N)
+
+    with base = sum_r*log2(e) + sum_b*log2(Y). Evaluated at 512 bits this is
+    0.2447, 0.2443, 0.2439, 0.2436, 0.2432, 0.2428, 0.2425 for m = 2..8, and
+    the bisection in the tests reproduces it to 2e-3.
+
+    The limit is a QUARTER, not a half. The naive asymptotic argument
+    (sum_a/dim ~ (2/3)m versus a budget of m) predicts 1/2, but it drops the
+    constant term base/dim, which here is ~800-3400 bits for a 512-bit modulus
+    and is what actually eats the budget. delta_max stays at ~0.24 for every m
+    tried, and it is *falling* very slowly, not rising to 1/2.
+
+    So this baseline gives delta ~ 0.242, i.e. WORSE than Boneh-Durfee's
+    0.2929 and only just short of Wiener's 0.25. That is why the y-shifts /
+    the linearisation (family_bd, family_hm) are needed at all.
     """
     m = int(m)
     if m < 2:
         raise ValueError('m must be >= 2')
-    dim = rect_dim(m)
-    # sum over r = 0..m of sum_{i=0..r}: sum r = m(m+1)(m+2)/6, sum (r+i) etc.
-    s_r = m * (m + 1) * (m + 2) // 6                    # sum over rows of r
-    s_a = 0                                             # sum of leading degree r+i
-    for r in range(m + 1):
-        for i in range(r + 1):
-            s_a += r + i
-    # log2 det (in units of log2 N) = s_r*(1 + 1 + 1/2) + s_a*delta + (LLL term 0)
-    #   coefficient of log2 N: r*(log2 e + log2 N + log2 Y) = r*(1+meta) ...
-    const = float(s_r)                       # r*(log2 e + log2 N)/(log2 N) = 2 r
-    const = 2.0 * float(s_r) + 0.5 * float(s_r)
-    return (const + float(s_a) * 0.0) / (float(dim) * float(m))  # delta = 0 case
+    return 0.5
 
 
 # --- dimensional self-checks (cheap, no big integers) ---

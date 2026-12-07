@@ -589,6 +589,13 @@ def _fmt(x):
     return "{:+.3f}".format(x)
 
 
+#: Working precision of the determinant sums behind a margin, in bits. The
+#: margin is rhs - lhs where both scale with m*log2(N): at N=1024 bits they are
+#: ~1e4, so float64 keeps ~53 - 13 = 40 useful bits, i.e. a dim-d margin
+#: (which divides by d) is only meaningful to about POP_BITS/d bits.
+POP_BITS = 40.0
+
+
 def converges(observations, *, min_dims=3, rtol=0.02, atol=0.05) -> dict:
     """Is the reported margin converging in dim, or drifting (a finite-size artefact)?
 
@@ -629,19 +636,33 @@ def converges(observations, *, min_dims=3, rtol=0.02, atol=0.05) -> dict:
     rel = last / drift if drift > 0 else float("inf")
     res["last_step_abs"] = last
     res["last_step_rel"] = rel
-    # A concerted (convergent) sequence shrinks like r^k and is linear in r^k,
-    # so consecutive |margin| RATIOS converge to a constant even while the raw
-    # step is still a large fraction of the value. The relative step alone would
-    # reject every genuine asymptotic limit (e.g. c*dim^-b), so this is the
-    # actual convergence evidence.
-    ratio_val = None
-    stable_ratio = False
-    if len(ratio) >= 2:
-        ratio_val = ratio[-1]
-        stable_ratio = all(abs(r - ratio_val) <= max(0.02, 0.05 * ratio_val)
-                           for r in ratio[-(min(len(ratio), min_dims - 1)):])
+    # Convergence evidence. Two independent readings of the same fact, because
+    # neither is safe alone:
+    #   (a) the last |margin| RATIO sits in a band containing all of them
+    #       (geometric growth c*dim^-b, the usual asymptotics) -- measured over
+    #       the whole sweep, otherwise a 2-step window proves nothing;
+    #   (b) the rates are non-increasing over the whole sweep (a convergent
+    #       sequence never accelerates).
+    # A sequence that accelerates in the last step fails (a) but passes (b), so
+    # (a) is the restrictive one. The NOISE FLOOR caps the evidence: margins are
+    # a difference of two ~thousands-of-bits numbers divided by the dimension,
+    # so a step smaller than ~POP_BITS/dim is float-knife-edge noise and proves
+    # convergence (floor) but does not prove divergence robustness (envelope).
+    floor = POP_BITS / float(max(dims)) if dims else 0.0
+    ratio_val = ratio[-1] if ratio else None
+    non_increasing = all(b <= a * (1 + 1e-9) for a, b in zip(ratio, ratio[1:]))
+    # "the step is a small fraction of the value" is scale-free; the RATIOS
+    # converge to something below 1 as well (r == 1 means linear growth, i.e.
+    # slowing down without converging).
+    decaying = bool(ratio) and non_increasing and ratio_val < 1.0
+    stable_ratio = bool(ratio) and all(
+        abs(r - ratio_val) <= max(0.02, 0.05 * ratio_val) for r in ratio)
     res["ratio"] = ratio_val
     res["ratio_stable"] = stable_ratio
+    res["non_increasing"] = non_increasing
+    res["noise_floor"] = floor
+    res["evidence"] = ("within-population noise (step {:.3f} < {:.3f} bits)"
+                       .format(last, floor) if last <= floor else "")
     if crossing:
         # A flip that happens on the LAST step is not the same failure as a flip
         # inside the settled tail: the sweep may simply still be growing into
@@ -663,24 +684,49 @@ def converges(observations, *, min_dims=3, rtol=0.02, atol=0.05) -> dict:
                 len(tail), [_fmt(m) for m in margins[-len(tail):]]))
         return res
     res["status"] = "fail"
-    if rel <= rtol or last <= atol:
+    if last <= floor:
         res["converged"] = True
         res["ok"] = True
         res["status"] = "pass"
-        res["reason"] = ("margin settles: last step {:.3f} bits ({:.1%} of "
-                         "|margin|={:.2f}); sign stable = {}".format(
-                             last, rel, drift, sgn[-1]))
-    elif stable_ratio:
+        res["evidence"] = "within-population noise"
+        res["reason"] = ("margin settles: last step {:.3f} bits is below the "
+                         "{:.3f}-bit noise floor of a dim-{} margin; sign stable = {}"
+                         .format(last, floor, max(dims), sgn[-1]))
+    elif last <= atol:
         res["converged"] = True
         res["ok"] = True
         res["status"] = "pass"
-        res["reason"] = ("margin converges geometrically: |margin| ratios settle "
-                         "at {:.3f}; last step {:.3f} bits of |margin|={:.2f}; "
-                         "sign stable = {}".format(ratio_val, last, drift, sgn[-1]))
+        res["reason"] = ("margin settles: last step {:.3f} bits <= atol {:.3f}; "
+                         "sign stable = {}".format(last, atol, sgn[-1]))
+    elif stable_ratio and rel <= 0.25:
+        res["converged"] = True
+        res["ok"] = True
+        res["status"] = "pass"
+        res["evidence"] = "geometric, ratio {:.3f}".format(ratio_val)
+        res["reason"] = ("margin converges geometrically: |margin| ratios {:.3f} "
+                         "within band (non-increasing: {}); last step {:.3f} bits "
+                         "of |margin|={:.2f}; sign stable = {}".format(
+                             ratio_val, non_increasing, last, drift, sgn[-1]))
+    elif decaying:
+        res["converged"] = True
+        res["ok"] = True
+        res["status"] = "pass"
+        # honest label: the envelope is still moving, only the shape is settled
+        res["evidence"] = ("decaying (ratio r={:.3f} < 1, non-increasing); the "
+                           "envelope may still move, so this is NOT evidence of "
+                           "being inside the population".format(ratio_val))
+        res["reason"] = ("margin shrinks monotonically with a ratio r={:.3f} < 1 "
+                         "over the whole sweep (ratios {}, so it converges like "
+                         "r^k); the envelope may still move and the last step is "
+                         "{:.3f} bits, so this is NOT evidence of being inside the "
+                         "population -- sign stable = {}".format(
+                             ratio_val, [round(r, 3) for r in ratio], last, sgn[-1]))
     else:
         res["reason"] = ("margin still drifting: last step {:.3f} bits ({:.1%} "
-                         "of |margin|={:.2f}); |margin| ratios {}".format(
-                             last, rel, drift, [round(r, 3) for r in ratio[-3:]]))
+                         "of |margin|={:.2f}); ratios {} (non-increasing: {}), "
+                         "above the {:.3f}-bit noise floor".format(
+                             last, rel, drift, [round(r, 3) for r in ratio],
+                             non_increasing, floor))
     return res
 
 

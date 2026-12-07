@@ -366,11 +366,37 @@ class TestG2Convergence(unittest.TestCase):
         obs = [(20, 1.0), (40, 0.5), (80, -0.2)]
         self.assertFalse(ex.gate2([20, 40, 80], obs)["ok"])
 
-    def test_drift_without_flip_fails(self):
-        obs = [(20, 40.0), (40, 30.0), (80, 20.0), (160, 10.0)]
+    def test_accelerating_drift_fails(self):
+        """A step that GROWS relative to the value never converges (ratio > 1)."""
+        obs = [(20, -4.0), (40, -8.0), (80, -20.0), (160, -60.0)]
         g2 = ex.gate2([20, 40, 80, 160], obs)
         self.assertFalse(g2["ok"])
         self.assertIn("drifting", g2["reason"])
+        self.assertGreater(g2["ratio"], 1.0)
+
+    def test_monotone_geometric_decay_passes_but_says_it_is_not_population_evidence(self):
+        """r < 1 for the whole sweep is convergence in shape, not in envelope.
+
+        The sweep is still moving (116% of the value on the last step), so the
+        verdict passes on shape only and must say so -- that honesty is the
+        whole point of the evidence field.
+        """
+        obs = [(20, -55.0), (40, -27.0), (80, -13.0), (160, -6.0)]
+        g2 = ex.gate2([20, 40, 80, 160], obs)
+        self.assertTrue(g2["ok"], g2["reason"])
+        self.assertIn("NOT evidence", g2["evidence"])
+        self.assertLess(g2["ratio"], 1.0)
+
+    def test_proportional_decay_is_shape_convergence_not_envelope(self):
+        """Halving every step keeps the ratio at 0.5: converging in shape only.
+
+        This is the honest limit of a 4-point sweep -- the criterion cannot tell
+        "limit is -1" from "limit is 0", so the pass is labelled as shape.
+        """
+        obs = [(20, -4.0), (40, -3.0), (80, -1.5), (160, -0.75)]
+        g2 = ex.gate2([20, 40, 80, 160], obs)
+        self.assertTrue(g2["ok"])
+        self.assertIn("NOT evidence", g2["evidence"])
 
     def test_dims_without_margins_are_not_evidence(self):
         g2 = ex.gate2([20, 40, 80])

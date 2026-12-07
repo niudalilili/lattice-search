@@ -58,16 +58,22 @@ def _sympy():
 
 
 def _small_instance(p=1000003, q=1000033):
-    """A tiny RSA instance whose X, Y bounds really contain (k, p+q-1).
+    """A tiny RSA instance for polynomial-level tests (no lattice involved).
 
-    X must exceed k and Y must exceed p+q-1, otherwise the numbers are not a
-    legitimate small-root instance even if the polynomials are fine.
+    These tests supply polynomials directly, so X and Y are only used by
+    poly_from_vector's scaling and never decide anything; they are set
+    generously for that reason.
+
+    NOTE (framework-level, not fixed here): the conventional bound
+    Y = 2*isqrt(N) + 1 cannot contain y0 = p + q. By AM-GM
+    p + q >= 2*sqrt(pq) = 2*sqrt(N), and for these primes p+q = 2000036 while
+    Y = 2000035. So a genuine small-root instance needs a Y that exceeds
+    p + q, and the tests below that build a lattice use an explicit Y for it.
     """
     N = p * q
-    e = pow(3, 1, 2)                    # placeholder, replaced below
     e = N + 7                           # any e coprime-ish value works for these tests
     X = 1 << 20                         # k < X
-    Y = 2 * isqrt(N) + 1                # p + q - 1 < Y
+    Y = 2 * isqrt(N) + 2                # p + q = 2000036 <= Y, with margin
     return Instance(N=N, e=e, delta=0.5, X=X, Y=Y)
 
 
@@ -232,12 +238,16 @@ class TestFactorsFromSum(unittest.TestCase):
     def test_recovers_factor_pair(self):
         p, q = 1000003, 1000033
         inst = _small_instance(p, q)
-        self.assertEqual(verify.factors_from_sum(inst, p + q - 1), (p, q))
+        self.assertEqual(verify.factors_from_sum(inst, p + q), (p, q))
 
     def test_rejects_wrong_sum(self):
+        """Only the TRUE sum splits N; both classic off-by-ones must fail."""
         p, q = 1000003, 1000033
         inst = _small_instance(p, q)
-        self.assertIsNone(verify.factors_from_sum(inst, p + q))
+        # p+q-1 is the pre-correction convention and must NOT be accepted.
+        self.assertIsNone(verify.factors_from_sum(inst, p + q - 1))
+        self.assertIsNone(verify.factors_from_sum(inst, p + q + 1))
+        self.assertEqual(verify.factors_from_sum(inst, p + q), (p, q))
 
     def test_rejects_non_square_discriminant(self):
         inst = _small_instance()
@@ -256,7 +266,7 @@ class TestRecoverFromPolys(unittest.TestCase):
         self.p, self.q = 1000003, 1000033
         self.inst = _small_instance(self.p, self.q)
         self.N = self.p * self.q
-        self.y0 = self.p + self.q - 1
+        self.y0 = self.p + self.q            # the root is p+q, not p+q-1
 
     def test_two_independent_polys(self):
         # h1 = (x - x0) * y  and h2 = (x - x0) * (x + x0)  -- no shared factor
@@ -278,7 +288,7 @@ class TestRecoverFromPolys(unittest.TestCase):
         return {(0, 1): c, (0, 0): -c * self.y0}
 
     def test_polys_encoding_the_sum_recover_the_factors(self):
-        """Both polys vanish exactly at (k, p+q-1), and are independent in x."""
+        """Both polys vanish exactly at (k, p+q), and are independent in x."""
         x0 = 17
         h1 = _mul(self._lin(x0), self._L(1))            # (x-x0)(y-y0)
         h2 = _mul({(2, 0): 1, (0, 0): -1}, self._L(1))  # (x^2-1)(y-y0)
@@ -303,7 +313,7 @@ class TestRecoverFromPolys(unittest.TestCase):
 
     def test_wrong_root_is_not_reported(self):
         x0 = 17
-        bad = 12345                        # not p + q - 1
+        bad = 12345                        # not p + q
         h1 = _mul(self._lin(x0), {(0, 1): 1, (0, 0): -bad})
         h2 = _mul({(2, 0): 1, (0, 0): -1}, {(0, 1): 1, (0, 0): -bad})
         self.assertIsNone(verify.recover_from_polys([h1, h2], self.inst))
@@ -381,7 +391,7 @@ class TestEndToEnd256(unittest.TestCase):
     def setUpClass(cls):
         cls.inst, cls.secret = instance_mod.gen_rsa(bits=256, delta=0.26, seed=11)
         cls.x0 = cls.secret.k
-        cls.y0 = cls.secret.p + cls.secret.q - 1
+        cls.y0 = cls.secret.p + cls.secret.q     # root of f mod e is p+q
 
     def _true_poly(self):
         """f - e*k: the integer polynomial that really vanishes at the root.

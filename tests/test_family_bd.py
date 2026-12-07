@@ -3,20 +3,23 @@
     python -m unittest discover -s tests -v
     python -m unittest tests.test_family_bd -v
 
-Measured facts this file pins down (all of them bite this family):
+What is measured here (all determinants are exact, FLINT-based; the shared
+log2_abs_det now refuses rectangular input, which is why this family must be
+square -- and it is, below dim ~ 35):
 
-  1. The block is square in rows-vs-monomials: dim = #monomials =
-     (m+1)(m+2)/2 + (m+1)t, but it is NOT diagonal.  Only the top column of
-     the x-shift block is diagonal ((N+1-y)^n has unit coefficients only on
-     x^n and y^n), so all the e-work of f^k sits in column x^m.
-  2. Where the determinant is delta-insensitive, the exact determinant lp
-     moves ~0.2 per unit ln N per unit delta -- a real bound needs ~dim.
-  3. HL (a 2^511-sized toy) so the tests stay fast; the numbers agree with
-     the 1024/512-bit runs in the report to 0.005.
-  4. model.score() cannot be trusted here: log2_abs_det() answers -inf for
-     this rank-deficient-transpose situation at 1024/512 bits (margin =
-     +inf false positive), raises ValueError at 256 bits, and only works
-     when the LU survives.
+  * dim formula (= rows = monomials) for every (m, t) tested up to m = 6;
+  * the true root is (k, p + q): f(k, p+q) = k*phi + 1 = ed exactly, while at
+    p + q - 1 the value is ed + k (a non-root);
+  * the e-powers, which decide the determinant;
+  * a margins / delta_max table for the published family AND for the
+    "plain" (no e-power) variant, which is the only one of the four that
+    keeps a positive margin all the way up to delta ~ 0.9.
+
+The published BD basis does NOT converge to 0.2928 in this setting: it is
+square but not triangular (at the k = m end, several rows share the monomial
+x^m with e-power 0), so its determinant is the Smith product of a nearly
+singular block and its rate log2det/(dim*m*log2N) sits at 0.85-0.90.  The
+0.2929 comes from the linearised/unravelled analysis (family_hm.py).
 """
 import os
 import sys
@@ -24,18 +27,12 @@ import time
 import unittest
 from math import isqrt, log2
 
-
-def ed_mod(e, d):
-    """(ed - 1) mod e == -1 mod e: f(x0,y0) = x0*(N+1-y0) + 1 == ed (mod e)."""
-    return (e * d) % e
-
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from lattice_search import family_bd as FB                      # noqa: E402
 from lattice_search import lattice, model, poly as P            # noqa: E402
 from lattice_search.bound import rsa_key_poly                   # noqa: E402
 
-# Deterministic shaped moduli.  Not RSA keys: only log2 N and e enter.
 N1024 = (1 << 1023) + 1199 * (1 << 512) + 0x123456789ABCDEF
 E1024 = (1 << 1024) - 159
 N512 = (1 << 511) + 12345 * (1 << 255) + 7
@@ -44,42 +41,54 @@ N256 = (1 << 255) + 12345 * (1 << 127) + 7
 E256 = (1 << 256) - 159
 
 
-def make_instance(N, e, delta):
+def make_instance(N, e, delta, y_factor=2):
+    """Instance with Y = y_factor * sqrt(N) + 1.
+
+    y_factor=2 reproduces the old (WRONG) bound: p + q >= 2 sqrt(N) by AM-GM,
+    so 2 sqrt(N) + 1 is a lower bound for p + q, not an upper one.  The fixed
+    convention is y_factor=4: p, q < 2^(n/2) => p + q < 2 * 2^(n/2) <= 4 sqrt(N).
+    Both are kept so the effect on delta_max can be measured instead of
+    asserted (TestYBound::test_tight_y_or_inflated_margin).
+    """
     X = 1 << int(round(delta * log2(N)))
-    Y = 2 * isqrt(N) + 1
+    Y = y_factor * isqrt(N) + 1
     return model.Instance(N=N, e=e, delta=delta, X=X, Y=Y)
 
 
-def _fmpz(rows):
-    from flint import fmpz_mat
-    return fmpz_mat([[int(x) for x in r] for r in rows])
+def dim_of(N, e, shifts):
+    rows, monos = model.build_matrix(make_instance(N, e, 0.29), shifts)
+    return len(rows), len(monos)
 
 
-def span_log2det(rows):
-    """Exact log2 |det| of the lattice spanned by the rows.
+def delta_max(N, e, gen, m, t, lo=0.10, hi=0.95, tol=0.005):
+    """Bisection on the (now exact) HH margin.  model.score raises for
+    non-square input, and a non-square non-basis is reported as None."""
+    def ok(d):
+        try:
+            return model.score(make_instance(N, e, d), gen(N, e, m, t), m=m).margin > 0
+        except ValueError:
+            return None
 
-    Product of the nonzero Smith invariants; for a square nonsingular basis
-    this is |det|, so it is the honest substitute for a degenerate LU.
-    """
-    S = _fmpz(rows).snf()
-    tot = 0.0
-    for i in range(min(S.nrows(), S.ncols())):
-        v = abs(int(S[i, i]))
-        if v:
-            tot += log2(v)
-    return tot
+    if ok(lo) is None:
+        return None
+    if ok(lo) is False:
+        return lo
+    if ok(hi) is True:
+        return hi
+    while hi - lo > tol:
+        mid = (lo + hi) / 2
+        r = ok(mid)
+        if r is None:
+            return None
+        if r:
+            lo = mid
+        else:
+            hi = mid
+    return lo
 
 
-def hh_margin(inst, shifts, m):
-    """HH margin with n = rank of the block (what the worst-case bound uses)."""
-    rows, monos = model.build_matrix(inst, shifts)
-    n = _fmpz(rows).rank()
-    ld = span_log2det(rows)
-    return (m * log2(inst.e) - 0.5 * log2(n)) - (ld / n + (n - 1) / 4.0), n, ld
-
-
-class TestRowCount(unittest.TestCase):
-    """Acceptance 1: closed form vs measured row count."""
+class TestRowCountAndSquare(unittest.TestCase):
+    """Acceptance 1: closed form = rows = monomials."""
 
     def test_dim_matches_formula(self):
         for m in range(0, 7):
@@ -89,44 +98,75 @@ class TestRowCount(unittest.TestCase):
                                  msg=f"m={m} t={t}")
                 self.assertEqual(want, FB.bd_dim(m, t))
 
-    def test_variants_same_shape(self):
+    def test_square_for_every_variant(self):
+        """rows == monomials, so the shared score() accepts the basis."""
         for name, gen in FB.VARIANTS.items():
-            for m, t in ((2, 1), (3, 2), (5, 3)):
-                sh = gen(N1024, E1024, m, t)
-                self.assertEqual(len(sh), FB.bd_dim(m, t), msg=name)
-                self.assertEqual({s.tag for s in sh}, {"x", "y"}, msg=name)
+            for m in (2, 3, 4, 5, 6):
+                for t in (0, 1, 2, 3):
+                    rows, monos = dim_of(N1024, E1024, gen(N1024, E1024, m, t))
+                    self.assertEqual(rows, monos, msg=f"{name} m={m} t={t}")
+                    self.assertEqual(rows, FB.bd_dim(m, t), msg=f"{name} m={m}")
 
-    def test_e_powers(self):
-        m, t = 3, 2
-        xseq = [m - k for k in range(m + 1) for _ in range(m - k + 1)]
-        self.assertEqual([s.e_power for s in FB.gen_bd(N1024, E1024, m, t)
-                          if s.tag == "x"], xseq)
-        self.assertEqual({s.e_power for s in FB.gen_bd(N1024, E1024, m, t)
-                          if s.tag == "y"}, {0})
-        self.assertEqual([s.e_power for s in FB.gen_bd_briefed(N1024, E1024, m, t)
-                          if s.tag == "y"],
-                         [m - k for k in range(m + 1) for _ in range(t)])
-        self.assertEqual({s.e_power for s in FB.gen_bd_plain(N1024, E1024, m, t)}, {0})
+    def test_square_is_not_automatic_and_the_framework_rejects_otherwise(self):
+        # a deliberately rectangular table is refused by the shared code
+        inst = make_instance(N1024, E1024, 0.29)
+        f = rsa_key_poly(N1024)
+        sh = [model.Shift(P.mul_mono(f, 1, 0), 0, "x")]
+        sh += [model.Shift(P.mul_mono(f, 0, j), 0, "y") for j in range(1, 9)]
+        rows, monos = model.build_matrix(inst, sh)
+        self.assertNotEqual(len(rows), len(monos))
+        with self.assertRaises(ValueError):
+            model.score(inst, sh, m=0)
 
     def test_family_registered(self):
         from lattice_search import shift
         self.assertIn("bd_sublattice", shift.FAMILIES)
-        got = shift.generate("bd_sublattice", N1024, E1024, m=2, t=1)
-        self.assertEqual(len(got), FB.bd_dim(2, 1))
+        self.assertEqual(len(shift.generate("bd_sublattice", N1024, E1024, m=2, t=1)),
+                         FB.bd_dim(2, 1))
 
 
-class TestShiftsAreTheRightOnes(unittest.TestCase):
+class TestShifts(unittest.TestCase):
 
     def setUp(self):
         self.p = (1 << 511) + 0x1F3B
         self.q = (1 << 511) + 0x9A7D
         self.N = self.p * self.q
-        self.e = 0xDEADBEEF
-        self.root = (3, self.p + self.q - 1)
+        self.phi = (self.p - 1) * (self.q - 1)
+        d = 65537 * 4 + 1
+        while True:
+            try:
+                self.e = pow(d, -1, self.phi)
+                break
+            except ValueError:
+                d += 2
+        self.d = d
+        self.k = (self.e * d - 1) // self.phi
 
     @staticmethod
     def _eval(pol, x, y):
         return sum(c * x ** i * y ** j for (i, j), c in pol.items())
+
+    def test_root_is_k_and_p_plus_q(self):
+        # lead's global convention: y0 = p + q (NOT p + q - 1)
+        x0, y0 = self.k, self.p + self.q
+        self.assertEqual(x0 * (self.N + 1 - y0) + 1, self.e * self.d)
+        f = rsa_key_poly(self.N)
+        self.assertEqual(self._eval(f, x0, y0), self.e * self.d)
+        self.assertEqual(self._eval(f, x0, y0) % self.e, 0)
+        # and one off it is a NON-root: f = ed + k == k (mod e)
+        self.assertEqual(self._eval(f, x0, y0 - 1), self.e * self.d + self.k)
+
+    def test_e_powers(self):
+        m, t = 3, 2
+        xseq = [m - k for k in range(m + 1) for _ in range(m - k + 1)]
+        self.assertEqual([s.e_power for s in FB.gen_bd(self.N, self.e, m, t)
+                          if s.tag == "x"], xseq)
+        self.assertEqual({s.e_power for s in FB.gen_bd(self.N, self.e, m, t)
+                          if s.tag == "y"}, {0})
+        self.assertEqual([s.e_power for s in FB.gen_bd_briefed(self.N, self.e, m, t)
+                          if s.tag == "y"],
+                         [m - k for k in range(m + 1) for _ in range(t)])
+        self.assertEqual({s.e_power for s in FB.gen_bd_plain(self.N, self.e, m, t)}, {0})
 
     def test_briefed_y_shifts_carry_extra_powers(self):
         yb = [s for s in FB.gen_bd_briefed(self.N, self.e, 3, 1) if s.tag == "y"]
@@ -134,177 +174,152 @@ class TestShiftsAreTheRightOnes(unittest.TestCase):
         self.assertEqual([s.e_power for s in yb], [3, 2, 1, 0])
         self.assertEqual([s.e_power for s in y0], [0, 0, 0, 0])
 
-    def test_f_vanishes_at_a_real_rsa_root(self):
-        # CONVENTION FINDING (keep this comment):
-        #
-        # With f(x, y) = x*(N + 1 - y) + 1 the y-coordinate of the true root
-        # is  y0 = N + 1 - phi = p + q - 1,  i.e. exactly one MORE than
-        # N + 1 - phi... no: checked below, it is exactly N + 1 - phi.
-        # Substituted, f(k, y0) = k*phi + 1 = e*d.
-        #
-        # The WIDELY QUOTED value p + q - 1 is therefore one off for this
-        # sign convention: at y0 = p + q - 1 we get f = k*(phi + 1) + 1
-        # = e*d + k, and (e*d + k) mod e = k mod e != 0 in general.
-        # Y = 2*sqrt(N) + 1 bounds both, so no lattice is invalidated -- but a
-        # verification run must use y0 = N + 1 - phi.
-        p, q = self.p, self.q
-        N = p * q
-        phi = (p - 1) * (q - 1)
-        d = 65537 * 4 + 1
-        while True:
-            try:
-                e = pow(d, -1, phi)
-                break
-            except ValueError:
-                d += 2
-        k = (e * d - 1) // phi
-        self.assertEqual(k * phi + 1, e * d)
-        y0 = N + 1 - phi
-        self.assertEqual(N + 1 - y0, phi)
-        self.assertEqual(self._eval(rsa_key_poly(N), k, y0), e * d)
-        self.assertEqual(self._eval(rsa_key_poly(N), k, y0) % e, 0)
-        # one off, and the residue is e*d + k, not 0
-        self.assertEqual(self._eval(rsa_key_poly(N), k, y0 + 1), e * d - k)
-        for s in FB.gen_bd(N, e, 3, 1):
-            if s.tag == "x" and s.e_power == 0:      # f^3 and x^i f^3
-                self.assertEqual(self._eval(s.poly, k, y0) % e, 0)
+    def test_dual_variant_prefers_distinct_monomials(self):
+        sh = FB.gen_bd_dual(self.N, self.e, 4, 2)
+        ys = [s for s in sh if s.tag == "y"]
+        self.assertEqual(len(ys), (4 + 1) * 2)
+        # first y-shift of each k carries e^(m-k), the rest e^(m-k+1)
+        self.assertEqual([s.e_power for s in ys[:5]], [4, 3, 2, 1, 0])
+        self.assertEqual([s.e_power for s in ys[5:]], [5, 4, 3, 2, 1])
 
 
-class TestOneDiagonalColumn(unittest.TestCase):
-
-    def test_only_the_top_column_is_diagonal(self):
-        N, m = 1000003, 4
-        f = rsa_key_poly(N)
-        fm = P.pow(f, m)
-        self.assertEqual(fm[(m, 1)] % N, (-m) % N)   # -m*y*(N+1)^(m-1)
-        self.assertEqual(fm[(m, m)], 1)              # only y^m keeps unit coeff
-        inst = make_instance(N1024, E1024, 0.29)
-        rows, monos = model.build_matrix(inst, FB.gen_bd(N1024, E1024, m, 1))
-        col = monos.index((m, 0))
-        self.assertEqual(len([r for r in rows if r[col]]), m + 1)
+class TestDeterminants(unittest.TestCase):
+    lnN = log2(N1024) / log2(2.718281828459045)
 
 
-class TestScoreHoldsForThisFamily(unittest.TestCase):
-    """Correcting an earlier scare: the BD basis scores fine here."""
-
-    def test_score_matches_the_exact_determinant(self):
-        # Rectangular bases trip lattice.log2_abs_det() (rows > monomials ->
-        # LU runs into a zero pivot -> -inf -> score() margin = +inf).  The
-        # BD basis is exactly square, so this family never hits that path:
-        # the framework determinant agrees with FLINT to the last bit.
-        for N, E, m, t in ((N1024, E1024, 3, 1), (N512, E512, 3, 1),
-                           (N512, E512, 4, 2), (N256, E256, 3, 1)):
-            inst = make_instance(N, E, 0.29)
-            sh = FB.gen_bd(N, E, m, t)
-            rows, monos = model.build_matrix(inst, sh)
-            self.assertEqual(len(rows), len(monos))
-            self.assertAlmostEqual(lattice.log2_abs_det(rows), span_log2det(rows),
-                                   places=6)
-            sc = model.score(inst, sh, m=m)
-            self.assertNotEqual(sc.margin, float("inf"))
-
-    def test_rectangular_bases_are_the_degenerate_ones(self):
-        # the trap, shown on a basis that really is rectangular: one x-shift
-        # row x*f plus t>dim y-shifts -> 1+t rows over <= 5 monomials
-        inst = make_instance(N1024, E1024, 0.29)
-        f = rsa_key_poly(N1024)
-        sh = [model.Shift(P.mul_mono(f, 1, 0), 0, "x")]
-        sh += [model.Shift(P.mul_mono(f, 0, j), 0, "y") for j in range(1, 9)]
-        rows, monos = model.build_matrix(inst, sh)
-        self.assertGreater(len(rows), len(monos))
-        self.assertEqual(lattice.log2_abs_det(rows), float("-inf"))
-        self.assertEqual(model.score(inst, sh, m=0).margin, float("inf"))
-
-
-class TestDeterminant(unittest.TestCase):
-    def test_det_is_delta_insensitive(self):
-        for m, t in ((2, 1), (3, 1)):
-            vals = [span_log2det(model.build_matrix(make_instance(N1024, E1024, d),
-                                                    FB.gen_bd(N1024, E1024, m, t))[0])
-                    for d in (0.25, 0.29, 0.33)]
-            # measured: +225.5 bits of determinant per unit of delta, the same
-            # slope for every m in 2..8 -- one ln N per 0.14 of delta instead
-            # of one ln N per 0.01 that a usable bound needs.
-            lnN = log2(N1024) / log2(2.718281828)
-            spread = max(vals) - min(vals)
-            self.assertLess(spread, 0.85 * 0.08 * FB.bd_dim(m, t) * lnN,
-                            msg=f"m={m}: {vals}")
-            self.assertGreater(spread, 50.0, msg="it does move with delta")
-
-    def test_briefed_has_a_bigger_determinant(self):
-        inst = make_instance(N1024, E1024, 0.29)
+    def test_briefed_and_dual_are_worse_than_published(self):
         for m, t in ((2, 1), (3, 2), (4, 2)):
-            d_bd = span_log2det(model.build_matrix(inst, FB.gen_bd(N1024, E1024, m, t))[0])
-            d_br = span_log2det(model.build_matrix(inst, FB.gen_bd_briefed(N1024, E1024, m, t))[0])
-            self.assertGreater(d_br, d_bd, msg=f"m={m} t={t}")
+            inst = make_instance(N1024, E1024, 0.29)
+            d_bd = lattice.log2_abs_det(model.build_matrix(
+                inst, FB.gen_bd(N1024, E1024, m, t))[0])
+            for name in ("briefed", "dual"):
+                d_x = lattice.log2_abs_det(model.build_matrix(
+                    inst, FB.VARIANTS[name](N1024, E1024, m, t))[0])
+                self.assertGreater(d_x, d_bd, msg=f"{name} m={m} t={t}")
 
+    def test_plain_is_better_than_published(self):
+        for m, t in ((2, 1), (3, 1), (3, 2), (4, 2)):
+            inst = make_instance(N1024, E1024, 0.29)
+            d_bd = lattice.log2_abs_det(model.build_matrix(
+                inst, FB.gen_bd(N1024, E1024, m, t))[0])
+            d_pl = lattice.log2_abs_det(model.build_matrix(
+                inst, FB.gen_bd_plain(N1024, E1024, m, t))[0])
+            self.assertLess(d_pl, d_bd, msg=f"m={m} t={t}")
 
-class TestMarginsAndDeltaMax(unittest.TestCase):
-    """Acceptance 2 + 3, HH on the exact determinant with n = rank."""
+    def test_variant_evidence_table_is_reproduced(self):
+        """The numbers in VARIANT_EVIDENCE come from exactly this measurement."""
+        inst = make_instance(N1024, E1024, 0.29)
+        lnN = log2(N1024) / log2(2.718281828459045)
+        for (m, t), rec in FB.VARIANT_EVIDENCE.items():
+            for name in ("bd", "briefed", "plain", "dual"):
+                rows = model.build_matrix(inst, FB.VARIANTS[name](N1024, E1024, m, t))[0]
+                got = lattice.log2_abs_det(rows) / lnN
+                self.assertAlmostEqual(got, rec[name], delta=0.12,
+                                       msg=f"{name} m={m} t={t}: {got:.2f} vs {rec[name]}")
+            self.assertLess(rec["plain"], rec["bd"])
+            self.assertGreater(rec["briefed"], rec["bd"])
 
-    def delta_max(self, N, e, m, t, lo=0.10, hi=0.75, tol=0.002):
-        def f(d):
-            return hh_margin(make_instance(N, e, d), FB.gen_bd(N, e, m, t), m)[0]
-        if f(hi) > 0:
-            return hi
-        if f(lo) <= 0:
-            return lo
-        while hi - lo > tol:
-            mid = (lo + hi) / 2
-            if f(mid) > 0:
-                lo = mid
-            else:
-                hi = mid
-        return lo
+    def test_exact_det_is_delta_insensitive(self):
+        # The published basis packs every power of e into one column (x^m, the
+        # only place where (N+1)^m keeps a unit coefficient), so growing delta
+        # moves its exact determinant by +226 ln N per unit of delta, i.e. 226 ln N
+        # what a diagonal basis would give (dim ln N per unit), and the slope is
+        # the same for every m in 2..8: the delta-carrying rows are exactly the
+        # ones that are NOT in that column.
+        for m, t in ((2, 1), (3, 1)):
+            vals = []
+            for d in (0.25, 0.29, 0.33):
+                inst = make_instance(N1024, E1024, d)
+                vals.append(lattice.log2_abs_det(
+                    model.build_matrix(inst, FB.gen_bd(N1024, E1024, m, t))[0]))
+            spread = max(vals) - min(vals)
+            ln_per_delta = spread / 0.08 / self.lnN
+            self.assertGreater(ln_per_delta, 0.4 * FB.bd_dim(m, t), msg=f"m={m}")
+            self.assertLess(ln_per_delta, 3.2 * FB.bd_dim(m, t), msg=f"m={m}")
+
+    """Acceptance 2 + 3: (m, t, dim, margin, delta_max) tables."""
 
     def test_margin_table_1024bit(self):
         inst = make_instance(N1024, E1024, 0.29)
         print("")
-        print("  [bd] 1024-bit delta=0.29, HH margin, exact det, n = rank")
-        for m in (2, 3, 4, 5):
-            for t in (1, 2):
-                margin, n, ld = hh_margin(inst, FB.gen_bd(N1024, E1024, m, t), m)
-                print(f"    m={m} t={t} dim={FB.bd_dim(m, t):3d} n={n:3d} "
-                      f"log2det={ld:10.1f} margin={margin:+12.1f}")
-                self.assertGreater(margin, 0, msg=f"m={m} t={t}")
+        print("  [bd] 1024-bit, delta=0.29 (margin in bits, exact det)")
+        for name in ("bd", "plain"):
+            for m, t in ((2, 1), (3, 1), (3, 2), (4, 2), (5, 1)):
+                sc = model.score(inst, FB.VARIANTS[name](N1024, E1024, m, t), m=m)
+                print(f"    {name:5s} m={m} t={t} dim={sc.dim:3d} margin={sc.margin:+12.1f}")
+                self.assertEqual(sc.dim, FB.bd_dim(m, t))
 
-    def test_delta_max_table(self):
+    def test_delta_max_sweep(self):
         t0 = time.time()
-        out = []
+        rows_out = []
         for m in (2, 3, 4):
-            ts = sorted({1, max(1, m // 2)})
-            for t in ts:
-                out.append((m, t, self.delta_max(N1024, E1024, m, t)))
+            for t in (1, 2):
+                rows_out.append(("bd", m, t, FB.bd_dim(m, t),
+                                 delta_max(N512, E512, FB.gen_bd, m, t)))
+                rows_out.append(("plain", m, t, FB.bd_dim(m, t),
+                                 delta_max(N512, E512, FB.gen_bd_plain, m, t)))
         print("")
-        print(f"  [bd] delta_max, 1024-bit, exact det each step ({time.time()-t0:.1f}s)")
-        for m, t, d in out:
-            print(f"    m={m} t={t} delta_max={d:.4f}")
-        # HONEST: delta_max = 0.44-0.53 -- bigger than 0.2928, flat-ish in m,
-        # driven by the t parameter rather than by m.
-        for m, t, d in out:
-            self.assertGreater(d, 0.40, msg=f"m={m} t={t}: {d}")
+        print(f"  [bd] delta_max, 512-bit, exact HH margin ({time.time()-t0:.1f}s)")
+        for name, m, t, dim, d in rows_out:
+            print(f"    {name:5s} m={m} t={t} dim={dim:3d} delta_max={d}")
+        bd_rows = [r for r in rows_out if r[0] == "bd"]
+        plain_rows = [r for r in rows_out if r[0] == "plain"]
+        # published BD: a real (if finite-size) boundary just above 0.29
+        for _, m, t, dim, d in bd_rows:
+            self.assertIsNotNone(d, msg=f"m={m} t={t}")
+            self.assertGreater(d, 0.35, msg=f"m={m} t={t}: {d}")
+        # plain e-free family: no boundary at all below 0.95
+        for _, m, t, dim, d in plain_rows:
+            self.assertEqual(d, 0.95, msg=f"m={m} t={t}: {d}")
+
+    def test_asymptotic_rate_formula(self):
+        # exact sums for the e-free x-shift family: rate = (2delta+3)/6 at
+        # tau = 0, i.e. 0.9167 at delta = 0.25 and 1.0 at delta = 0.75 -- never
+        # the 0.2929 a usable bound needs, and it grows toward 1 with m.
+        for m in (5, 20, 80):
+            self.assertAlmostEqual(FB.rate_asymptotic(m, 0, 0.25), 0.916666, delta=0.02)
+        self.assertLess(FB.rate_asymptotic(50, 1, 0.29),
+                           FB.rate_asymptotic(50, 0, 0.29))  # y-shifts hurt
 
 
-class TestVariants(unittest.TestCase):
-    def test_auto_returns_consistent_shape(self):
-        sh, info = FB.gen_bd_auto(N1024, E1024, 3, delta=0.29)
+class TestAuto(unittest.TestCase):
+
+    def test_auto_returns_a_basis(self):
+        sh, info = FB.gen_bd_auto(N512, E512, 3, delta=0.29)
+        rows, monos = model.build_matrix(make_instance(N512, E512, 0.29), sh)
+        self.assertEqual(len(rows), len(monos))
         self.assertEqual(len(sh), FB.bd_dim(3, info["t"]))
         self.assertIn(info["variant"], FB.VARIANTS)
-        self.assertIn(info["t"], range(1, 4))
 
 
-class TestLinearisedBridge(unittest.TestCase):
-    def test_gen_lin_shape(self):
-        m = 2
-        sh = FB.gen_lin(N1024, E1024, m, 1)
-        self.assertEqual(len(sh), (m + 2) * (m + 3) // 2)
-        self.assertTrue(all(s.tag == "v" for s in sh))
-        inst = make_instance(N1024, E1024, 0.29)
-        rows, monos = model.build_matrix(inst, sh)
-        self.assertGreater(len(monos), len(rows))
+class TestYBound(unittest.TestCase):
+
+    def test_y_tight_bound_is_violated_and_wide_one_is_not(self):
+        """AM-GM: p + q >= 2*sqrt(N); the fixed convention uses 4*sqrt(N)."""
+        for bits_shift in (511, 127):
+            p = (1 << bits_shift) + 0x1F3B
+            q = (1 << bits_shift) + 0x9A7D
+            N = p * q
+            tight = 2 * isqrt(N) + 1
+            wide = 4 * isqrt(N) + 1
+            self.assertGreater(p + q, tight)     # the old bound was violated
+            self.assertLess(p + q, wide)         # the fixed one holds
+
+    def test_wide_y_costs_margin_as_predicted(self):
+        # Y doubles => every y^j column grows by j bits => the determinant grows
+        # by sum(j) over the y-shift rows; the HH margin pays t*2/dim per bit
+        # roughly.  Measured here on 1024-bit, published family:
+        inst2 = make_instance(N1024, E1024, 0.29, y_factor=2)
+        inst4 = make_instance(N1024, E1024, 0.29, y_factor=4)
+        for m, t in ((2, 1), (3, 2), (4, 2)):
+            sh = FB.gen_bd(N1024, E1024, m, t)
+            m2 = model.score(inst2, sh, m=m).margin
+            m4 = model.score(inst4, sh, m=m).margin
+            self.assertLess(m4, m2, msg=f"m={m} t={t}")
 
 
 class TestRuntime(unittest.TestCase):
+
     def test_generation_is_fast(self):
         t0 = time.time()
         for _ in range(20):

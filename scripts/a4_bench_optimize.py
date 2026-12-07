@@ -75,19 +75,39 @@ def main():
     )
     for label, bias in cases:
         def params_of(dim, bias=bias):
-            return {"dim": dim, "margin": margin_bd(0.26) + bias(dim)}
+            return {'dim': dim, 'margin': margin_bd(0.26) + bias(dim)}
         t0 = time.perf_counter()
         try:
             sweep = O.dimension_sweep(family, None, [20, 40, 80, 160], params_of)
-            print(f"  {label} CONVERGES   {[round(v, 4) for _, v in sweep]}   {time.perf_counter()-t0:.4f}s")
+            ps = [round(v, 4) for _, v in sweep]
+            print(f'  {label} PASS/{O.dimension_sweep.last_evidence["reason"]:<8} {ps}  {time.perf_counter()-t0:.4f}s')
         except O.DivergenceError as exc:
             ev = exc.evidence
-            reason = ev[chr(114) + chr(101) + chr(97) + chr(115) + chr(111) + chr(110)]
-            growth = ev[chr(103) + chr(114) + chr(111) + chr(119) + chr(116) + chr(104)]
-            drift = ev[chr(100) + chr(114) + chr(105) + chr(102) + chr(116)]
-            drift_rel = ev[chr(100) + chr(114) + chr(105) + chr(102) + chr(116) + chr(95) + chr(114) + chr(101) + chr(108)]
-            print(f"  {label} DIVERGES/{reason:<14} growth={growth:+.4f} drift={drift:+.4f} ({drift_rel:.2%})")
+            ps = [None if v is None else round(v, 4) for _, v in exc.sweep]
+            print(f'  {label} REJECT/{ev.get("reason"):<8} {ps}  {time.perf_counter()-t0:.4f}s')
+            print(f'        {ev.get("detail", "")[:150]}')
 
+    print()
+    print("== coordinate_descent / grid_search on the theta space (m, t) ==")
+    def theta(m, t):
+        # synthetic margin surface: optimum at (m, t) = (12, 4)
+        return 100.0 - (m - 12) ** 2 * 0.5 - (t - 4) ** 2 * 2.0
+    t0 = time.perf_counter()
+    res = O.coordinate_descent({"m": 2, "t": 0}, {"m": (1, 40), "t": (0, 10)}, theta)
+    dt = time.perf_counter() - t0
+    print(f"  started (2,0) value {res['start_value']:.1f} -> best {res['best']} "
+          f"value {res['best_value']:.1f}  moves={len(res['moves'])} sweeps={res['sweeps']} "
+          f"evaluations={res['evaluations']} {dt*1000:.2f} ms")
+    t0 = time.perf_counter()
+    best, all_ = O.grid_search({"m": range(1, 31), "t": range(0, 9)},
+                               lambda m, t: theta(m, t))
+    dt = time.perf_counter() - t0
+    print(f"  grid 30x9 = {len(all_)} points -> best {best[0][0]} value {best[0][1]:.1f} "
+          f"{dt*1000:.2f} ms")
+
+    print()
+    print("== note: tests/test_optimize.py drives the same searches with the synthetic")
+    print("   scored with the synthetic model 0.292 - delta + 1e-3*log m; see the report.")
     print()
     print("NOTE: analytic threshold model only -- no LLL, no algebraic independence")
     print("      (R4), no G3 root. It certifies the solver, it does not attack an RSA key.")

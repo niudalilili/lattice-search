@@ -6,7 +6,7 @@ Pipeline (docs/施工文档.md §3 / §4.8):
       --short_vectors----------> a few short rows
       --poly_from_vector-------> h(x, y) with integer coefficients
       --resultant_wrt_x--------> r(y) = Res_x(h1, h2)
-      --integer_roots----------> y0 = p + q - 1
+      --integer_roots----------> y0 = p + q
       --quadratic--------------> (p, q) with p*q == N
 
 Everything heavy runs on python-flint: `fmpz_mat.lll` for the reduction,
@@ -255,19 +255,26 @@ def integer_roots(coeffs):
 
 
 # ---------------------------------------------------------------------------
-# 4. y0 = p + q - 1  ->  (p, q)
+# 4. y0 = p + q  ->  (p, q)
 # ---------------------------------------------------------------------------
 
 def factors_from_sum(instance, y0):
-    """(p, q) from s = p + q, given y0 = s - 1 and N = p*q.
+    """(p, q) from y0 = p + q, using N = p*q.
 
-    None when the discriminant (p - q)^2 is negative or not a perfect square,
-    or the recovered product is not N.
+    Neither y0 nor N is assumed positive: for a balanced RSA modulus p + q > 1
+    always holds, but a caller may hand us a root from a sign-flipped
+    convention, and the quadratic below settles every case by its own checks
+    (p*q == N is the arithmetic proof, not the sign of y0).
+
+    Solves t^2 - y0*t + N = 0, so the discriminant is (p - q)^2.
+
+    None when that discriminant is negative or not a perfect square, or when
+    the recovered pair does not multiply back to N.
     """
     N = instance.N
     if N <= 0 or y0 <= 1:
         return None
-    s = y0 + 1
+    s = y0                            # s = p + q  (NOT y0 + 1: y0 IS the sum)
     disc = s * s - 4 * N
     if disc < 0:
         return None
@@ -289,15 +296,19 @@ def _factors_from_x0(instance, x0):
     """IMPOSSIBLE in general -- kept only to document the trap, always None.
 
     It is tempting to finish from a shared factor (x - x0) alone: f(x, y) =
-    x*(N + 1 - y) + 1 looks like it forces y0 = N + 1 +/- 1/x0. It does not.
-    f is only congruent to 0 modulo e at the true root, so
+    x*(N + 1 - y) + 1 looks like it forces y0 = N + 1 +/- 1/x0. It does not,
+    under EITHER root convention: f vanishes at the true root only *modulo e*,
+    and as an integer polynomial its y-root is
 
-        x0 * (N + 1 - y0) + 1 = e * k  (not 0),
+        f(x0, y) = 0  =>  y = (x0*(N + 1) + 1) / x0,
 
-    and with k unknown no y0 follows. Measured on p=1009, q=1000033 (x0 = p):
-    the two candidate formulas give 1008033265 and 1010033331 while the true
-    y0 = 1001041. Recovering a shared factor therefore proves nothing on its
-    own; the resultant path above is the only sound one.
+    which is an integer only when x0 | 1, i.e. x0 = 1 -- never for x0 = k.
+
+    Measured with the corrected convention (y0 = p + q) on p=1009, q=1000033
+    (so the true y0 = 1001042): x0 = 1009 gives N + 1 - N/x0 = 1008033265 and
+    x0 = 1000033 gives 1009032289; neither is 1001042. So the shared factor
+    proves nothing on its own, and the resultant path above is the only sound
+    one.
     """
     return None
 
@@ -338,7 +349,7 @@ def _degree_x(h):
 
 
 def recover_from_polys(polys, instance, max_pairs=32, max_resultant_degree=48):
-    """Factor N from polynomials that share the secret root (k, p+q-1).
+    """Factor N from polynomials that share the secret root (k, p+q).
 
     `polys` is a list of {(i, j): int}. Pairs are tried cheapest-first:
 
@@ -351,7 +362,7 @@ def recover_from_polys(polys, instance, max_pairs=32, max_resultant_degree=48):
          lattice is simply not producing usable polynomials in that case
       3. r(y) = Res_x(h1, h2); r identically zero (dependent pair, or a shared
          factor such as y) -> skip
-      4. integer roots y0 of r -> p + q - 1 -> quadratic -> check p*q == N
+      4. integer roots y0 of r (= p + q) -> quadratic -> check p*q == N
 
     There is deliberately NO fallback beyond this. A shared linear factor
     (x - x0) does not let you finish: f(x, y) = x(N+1-y) + 1 is only 0 *modulo
@@ -419,7 +430,7 @@ def recover_factors(instance, matrix, monos, secret=None, count=8,
     Uses the first `count` short vectors, retrying with the `attempts` most
     promising non-zero polys when the first pass fails. Returns (p, q) or None.
 
-    `secret` is optional ground truth (diag['k'], diag['p+q-1']); when given,
+    `secret` is optional ground truth (diag['k'], diag['p+q']); when given,
     the returned factors are checked to be a true split of N and a mismatch is
     a hard AssertionError -- a verifier that silently returns wrong factors is
     worse than no verifier.
@@ -460,7 +471,7 @@ def verify_lattice(instance, matrix, monos, secret=None, count=8, delta=0.99):
 
     Returns {'ok', 'factors', 'polys', 'diag', 'root_checks'} where
     root_checks lists, per short polynomial, whether it evaluates to zero at
-    the secret root (only possible when `secret` carries (k, p+q-1)).
+    the secret root (only possible when `secret` carries (k, p+q)).
     """
     polys, diag = _short_polys(instance, matrix, monos, count=count, delta=delta)
     factors = recover_factors(instance, matrix, monos, secret=secret,

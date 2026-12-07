@@ -83,7 +83,10 @@ def gen_rsa(bits=1024, delta=0.28, seed=None):
         k = (e * d - 1) // phi
         assert k * phi + 1 == e * d
         X = 1 << int(bits * delta)
-        Y = 2 * isqrt(N) + 1
+        # p + q is NOT bounded by 2*sqrt(N): (sqrt(p)-sqrt(q))^2 = p + q - 2*sqrt(N) >= 0,
+        # so p + q >= 2*sqrt(N) with equality only when p == q. For balanced primes,
+        # p < 2^(n/2) and q < 2^(n/2) give p + q < 2^(n/2+1) <= 4*sqrt(N).
+        Y = 4 * isqrt(N) + 1
         return Instance(N=N, e=e, delta=delta, X=X, Y=Y), InstanceSecret(p, q, d, k, phi)
 
 

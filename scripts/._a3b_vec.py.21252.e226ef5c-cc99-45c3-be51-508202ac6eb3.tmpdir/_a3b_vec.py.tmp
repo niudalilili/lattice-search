@@ -1,0 +1,23 @@
+import sys, math
+sys.path.insert(0, r'D:\Objet\2026\ai\rsa')
+from lattice_search import shift, verify, instance as im
+from lattice_search.model import build_matrix
+inst, sec = im.gen_rsa(bits=256, delta=0.25, seed=1)
+N, e, k = inst.N, inst.e, sec.k
+y0 = sec.p + sec.q
+print('k =', k, ' bits', k.bit_length())
+print('y0 =', y0, ' bits', y0.bit_length())
+sh = shift.generate('bd_sublattice', N, e, m=2, t=1)
+M, monos = build_matrix(inst, sh)
+vs = verify.short_vectors(M, count=8)
+h = verify.poly_from_vector(vs[0], monos, inst.X, inst.Y)
+print('vec0 =', vs[0])
+print('h    =', h)
+print('monos=', monos)
+print('X,Y  =', inst.X, inst.Y)
+# The vector is just e^2 in some coordinate?
+print()
+print('e^2 =', e*e, 'bits', (e*e).bit_length())
+print('is vec0 == e^2 exactly?', vs[0] == [e*e if i==idx else 0 for i in range(len(monos))] )
+for i,c in enumerate(vs[0]):
+    if c: print('   nonzero at', monos[i], '=', c, ' == e^2?', c==e*e)

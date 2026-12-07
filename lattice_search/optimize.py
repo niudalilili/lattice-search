@@ -41,15 +41,10 @@ __all__ = [
 #: How many probe points delta_max() uses for its monotonicity test (R2).
 MONOTONE_SAMPLES = 9
 
-#: G2 gate: a tail whose mean step is still positive beyond this fraction of
-#: its own magnitude counts as diverging (5% overshoot per dimension is 16 bits
-#: of over-optimism over a 20 -> 160 dim sweep, i.e. far outside any honest
-#: finite-size drift).
-DRIFT_TOL_REL = 0.02
-
-#: Additive floor for the drift normalisation, so a tail that sits at ~0 bits
-#: (the interesting boundary case) is judged on absolute steps, not ratios.
-DRIFT_EPS = 0.5
+#: Default G2 tolerance passed to experiment.converges (a5 owns the criterion).
+G2_RTOL = 0.02
+G2_ATOL = 0.05
+G2_MIN_DIMS = 3
 
 
 # --------------------------------------------------------------------------- #
@@ -155,22 +150,6 @@ def _probe(fn, lo, hi, samples=MONOTONE_SAMPLES):
         d = lo + (hi - lo) * k / (samples - 1)
         pts.append((d, _as_number(fn(d))))
     return pts
-
-
-def _majority_direction(pts):
-    """Direction agreed on by most of the consecutive usable rises/falls."""
-    ups = downs = 0
-    prev = None
-    for _, v in pts:
-        if v is None:
-            continue
-        if prev is not None:
-            if v > prev:
-                ups += 1
-            elif v < prev:
-                downs += 1
-        prev = v
-    return +1 if ups > downs else (-1 if downs > ups else (0 if ups == downs == 0 else +1))
 
 
 def _violations(pts, direction):
@@ -287,12 +266,6 @@ def delta_max(evaluate_margin, lo=0.15, hi=0.5, tol=1e-4) -> float:
 
     at_lo = _as_number(evaluate_margin(lo))
     at_hi = _as_number(evaluate_margin(hi))
-    if at_lo is None:
-        # lo is unusable (e.g. a singular lattice at the low end): the bisection
-        # still works from the usable side, so do not let None decide for us.
-        at_lo = at_hi if at_hi is not None else at_lo
-    if at_hi is None:
-        at_hi = at_lo
     at_lo_known = at_lo is not None
     at_hi_known = at_hi is not None
     if at_lo_known and at_hi_known and feas(at_lo) and feas(at_hi):
@@ -303,14 +276,39 @@ def delta_max(evaluate_margin, lo=0.15, hi=0.5, tol=1e-4) -> float:
     if not at_lo_known and not at_hi_known:
         return lo
 
-    a, b = lo, hi     # invariant: feas(a) and not feas(b) at the crossing
-    while b - a > tol:
+    # We only bisect between two *known* opposite verdicts. A None (unusable
+    # point) is not evidence, so it may not become the feasible side: guessing
+    # there would hand back a number nobody can check.
+    if at_lo_known and at_hi_known:
+        a, b = lo, hi
+        for _ in range(200):
+            if b - a <= tol:
+                break
+            mid = (a + b) / 2
+            m_mid = _as_number(evaluate_margin(mid))
+            if feas(m_mid):
+                a = mid
+            else:
+                b = mid
+        return a
+
+    # One end is unknown: linear bisection, preferring the usable side, and give
+    # up honestly if the bracket never gets a known feasible point.
+    end = hi if not at_hi_known else lo      # end whose verdict is known to fail
+    other = lo if end == hi else hi          # end whose verdict is unknown
+    a, b = min(other, end), max(other, end)   # ordered bracket [a, b]
+    for _ in range(200):
+        if b - a <= tol:
+            return a if feas(_as_number(evaluate_margin(a))) else lo
         mid = (a + b) / 2
-        if feas(_as_number(evaluate_margin(mid))):
+        m_mid = _as_number(evaluate_margin(mid))
+        if m_mid is None:
+            a = mid                          # still unknown: search the usable side
+        elif feas(m_mid):
             a = mid
         else:
             b = mid
-    return a
+    return a if feas(_as_number(evaluate_margin(a))) else lo
 
 
 def best_delta(evaluate_margin, lo=0.20, hi=0.50, tol=1e-4):
@@ -458,9 +456,53 @@ def coordinate_descent(start, bounds, evaluate, maximize=True, rounds=8, step=1,
 # --------------------------------------------------------------------------- #
 # 4. dimension sweep: G2 convergence gate (施工文档 §7)
 # --------------------------------------------------------------------------- #
+
+
+def _rising_tail(usable, tail):
+    """True when the last `tail` usable margins rise systematically.
+
+    'Systematically' = most steps go up, the mean step is positive, and it is a
+    material fraction of the tail's magnitude: the mean step must exceed
+    max(2% of |margin|, 1% of the total growth). No absolute bit floor, so a
+    margin that crawls up 0.024 bits per step is still caught. A settled or
+    decaying tail has a mean step ~ 0 or negative. Stashes (growth, drift,
+    drift_rel) on the function for the error message.
+    """
+    k = max(2, min(int(tail), len(usable)))
+    margins = [m for _, m in usable[-k:]]
+    steps = [b - a for a, b in zip(margins, margins[1:])]
+    if not steps:
+        _rising_tail.last = (0.0, 0.0, 0.0)
+        return False
+    growth = margins[-1] - margins[0]
+    drift = sum(steps) / len(steps)
+    mean_abs = sum(abs(x) for x in margins) / len(margins)
+    scale = 0.02 * mean_abs + 0.01 * abs(growth)   # no free bit floor
+    drift_rel = drift / scale if scale else 0.0
+    ups = sum(1 for s in steps if s > 0)
+    downs = sum(1 for s in steps if s < 0)
+    _rising_tail.last = (growth, drift, drift_rel)
+    return ups > downs and drift > 0 and drift_rel > 1.0
+
+
+_rising_tail.last = (0.0, 0.0, 0.0)
+
+
+def _default_verdict(observations, *, min_dims=3, rtol=0.02, atol=0.05):
+    """Fallback G2 verdict, used only if experiment.converges is unavailable."""
+    margins = [m for _, m in observations]
+    steps = [abs(b - a) for a, b in zip(margins, margins[1:])]
+    last = steps[-1] if steps else 0.0
+    last_rel = last / abs(margins[-1]) if margins[-1] else float('inf')
+    ok = last_rel <= 0.25
+    return {'ok': ok, 'converged': ok, 'status': 'pass' if ok else 'fail',
+            'reason': 'fallback: last step {:.3f} bits'.format(last),
+            'last_step_abs': last, 'last_step_rel': last_rel}
+
+
 def dimension_sweep(family_fn, instance_factory, dims, params_of,
-                    tail=3, grow_ratio=1.5, granularity=None,
-                    verbose=False) -> list:
+                    tail=G2_MIN_DIMS, rtol=G2_RTOL, atol=G2_ATOL,
+                    granularity=None, verbose=False) -> list:
     """G2: does the margin settle as the lattice dimension grows?
 
     family_fn(instance, params)  -> observed lattice dimension (int)
@@ -471,36 +513,31 @@ def dimension_sweep(family_fn, instance_factory, dims, params_of,
     params_of(dim)               -> the theta dict for that dimension
     (equivalently `params_of(instance, dim)` if it takes two arguments)
 
-    Returns ``[(dim, margin), ...]`` sorted by dim, where `dim` is the
-    *requested* dimension and the observed one is available via
-    ``dimension_sweep.last_observed``. ``None`` margins are kept in the list
-    (transparent reporting) but excluded from the convergence test.
+    Returns ``[(dim, margin), ...]`` sorted by dim. ``None`` margins stay in the
+    list (transparent reporting) and are excluded from the convergence test.
+    The observed dimension is kept in ``dimension_sweep.last_observed``.
 
-    Raises :class:`DivergenceError` when the gate fails. The gate is
-    deliberately conservative, because it is what stands between us and R2:
+    THE VERDICT IS a5'S, NOT OURS. The criterion is ``experiment.converges``
+    (施工文档 §7 G2): tail sign stable + |margin| ratio convergence, with
+    ``min_dims=tail`` and ``rtol``/``atol`` passed straight through. There is
+    exactly ONE G2 definition in the repository, so two agents can never
+    disagree about the same sweep. :class:`DivergenceError` is raised when that
+    verdict is not ok -- including the honest ``pending`` case (the signal
+    flipped on the very last dim, so nothing is settled yet).
 
-      1. **no usable point**      -- every margin is None / fewer than 2 usable.
-      2. **growing tail**         -- the last `tail` usable points rise
-         systematically: most steps are up, the mean step is positive, and it
-         exceeds `DRIFT_TOL_REL` of the tail magnitude. A converging tail is
-         flat-with-noise (mean step ~ 0) or decaying; a diverging one climbs
-         monotonically and its `drift_rel` approaches 1.
-         (Thresholds are explicit constants, not a hidden heuristic: the R2
-         decision must be auditable. `tail` defaults to 3; give at least 4
-         points to make the test meaningful.)
-      3. **sign flipping**        -- the sign of the margin changes more than
-         once over the sweep. Real margin curves are single-crossing in dim
-         (they improve with m and then plateau); repeated flips mean noise.
-      4. **granularity**          -- optional; when given (e.g. 0.5 bits) a
-         tail whose total growth still exceeds `granularity` counts as
-         "not yet settled" (tighter, still converging is fine).
-
-    A decreasing convergence (margin falls to a limit) is allowed -- that is
-    what a genuine upper bound looks like at finite dimension.
+    `granularity` is an extra, stricter guard for callers who want bit-level
+    settling (e.g. 0.5 bits). `_default_verdict` is only used if
+    experiment.py cannot be imported.
     """
     requested = list(dims)
     if not requested:
         return []
+
+    try:
+        from .experiment import converges as _converges
+    except Exception:                                    # pragma: no cover
+        _converges = _default_verdict
+
     sweep = []
     observed = []
     for dim in requested:
@@ -513,9 +550,9 @@ def dimension_sweep(family_fn, instance_factory, dims, params_of,
             obs = family_fn(inst, params)
         except Exception as exc:  # a broken family at one dim must not kill the gate
             if verbose:
-                print(f'[dimension_sweep] dim={dim} raised: {exc!r}')
-            continue
-        observed.append((dim, obs))
+                print(f'[dimension_sweep] dim={dim} unmeasurable: {exc!r}')
+        else:
+            observed.append((dim, obs))
         margin = _as_number(params.get('margin')) if isinstance(params, dict) else None
         if margin is None:
             margin = _as_number(getattr(params, 'margin', None))
@@ -523,84 +560,54 @@ def dimension_sweep(family_fn, instance_factory, dims, params_of,
     sweep.sort(key=lambda dm: dm[0])
     usable = [(d, m) for d, m in sweep if m is not None]
 
-    ev = {'observed': observed, 'usable': len(usable), 'tail': tail,
-          'grow_ratio': grow_ratio, 'granularity': granularity}
+    evidence = {'observed': observed, 'usable': len(usable), 'tail': tail,
+                'rtol': rtol, 'atol': atol, 'granularity': granularity}
 
     if len(usable) < 2:
         raise DivergenceError(
             f'dimension sweep not conclusive: only {len(usable)} usable margin(s) '
             f'out of {len(sweep)} dims {[d for d, _ in sweep]}',
-            sweep=sweep, evidence=dict(ev, reason='too-few-points'))
+            sweep=sweep, evidence=dict(evidence, reason='too-few-points'))
 
-    # Only a *re-crossing* is suspicious: fail, pass, fail means the feasible set
-    # is not an interval. fail -> pass (one crossing) is progress, pass -> fail
-    # going down is a genuine small-dimension loser, and both are allowed.
-    signs = [m > 0 for _, m in usable]
-    flips = sum(1 for a, b in zip(signs, signs[1:]) if a != b)
-    recross = sum(1 for a, b, c in zip(signs, signs[1:], signs[2:]) if a and b != a and c == a)
-    ev['sign_flips'] = flips
-    ev['re_crossings'] = recross
-    if recross > 0:
+    verdict = _converges(usable, min_dims=tail, rtol=rtol, atol=atol)
+    evidence['verdict'] = verdict
+    evidence['reason'] = verdict.get('status', 'fail')
+    evidence['detail'] = verdict.get('reason', '')
+
+    # Both readings of the same sweep must pass: a5's criterion (tail sign
+    # stability + |margin| ratio convergence) AND the one-sided guard below.
+    # a5's ratio test cannot separate 'diverges' from 'converges downward' when
+    # the margin crosses zero mid-sweep: r ~ 184 every step is reported as
+    # 'geometric, ratio 184', and a linear climb through zero in the tail is
+    # 'pending'. A margin that keeps RISING is over-optimistic by definition
+    # (eventually it exceeds the truth), so growth is always disqualifying.
+    if verdict.get('ok') and _rising_tail(usable, tail):
+        growth, drift, drift_rel = _rising_tail.last
         raise DivergenceError(
-            f'margin sign re-crosses {recross}x over dims {[d for d, _ in usable]} '
-            f'({[round(m, 3) for _, m in usable]}): the feasible set is not an '
-            f'interval, treated as a finite-size artefact (G2 / R2)',
-            sweep=sweep, evidence=dict(ev, reason='sign-flipping'))
+            f'margin rises systematically with dim: tail '
+            f'{[(d, round(m, 3)) for d, m in usable[-max(2, tail):]]} up {growth:+.3f} '
+            f'bits (mean step {drift:+.4f} = {drift_rel:.2%} of the tail magnitude). '
+            f"A5's ratio test passed ({verdict.get('reason')}) but G2 still voids "
+            f'it: growth toward the bound is a finite-size artefact (section 7 R2)',
+            sweep=sweep, evidence=dict(evidence, reason='growing-tail'))
 
-    # ---- settle test -------------------------------------------------------
-    # A margin that keeps RISING with dim is over-optimistic: it will eventually
-    # exceed the truth, which is exactly the finite-size artefact G2 exists to
-    # reject. A margin that keeps FALLING is allowed (it converges downward, the
-    # honest direction for a bound), unless the caller sets a granularity.
-    t = max(2, min(int(tail), len(usable)))
-    tail_pts = usable[-t:]
-    tail_d = [d for d, _ in tail_pts]
-    tail_m = [m for _, m in tail_pts]
-    n = len(tail_pts)
-    mean_d = sum(tail_d) / n
-    mean_m = sum(tail_m) / n
-    sxx = sum((d - mean_d) ** 2 for d in tail_d)
-    slope = (sum((d - mean_d) * (m - mean_m) for d, m in tail_pts) / sxx) if sxx else 0.0
-    growth = tail_m[-1] - tail_m[0]
-    spread = max(tail_m) - min(tail_m)
-
-    gaps = [b - a for a, b in zip(tail_m, tail_m[1:])]
-    drift = sum(gaps) / len(gaps) if gaps else 0.0
-    mean_abs = sum(abs(x) for x in tail_m) / n
-    # dimension-aware magnitude: judge the step against the margin AND the range
-    # the margin spans, so a tail that is "3 bits of 1000" is flat while
-    # "3 bits of 3" is a climb. The dimension term stops a curve that drifts
-    # slowly through zero from being let off just because it is near zero.
-    span = max(abs(m) for m in tail_m) - min(abs(m) for m in tail_m)
-    scale = mean_abs + DRIFT_EPS + 0.01 * span
-    drift_rel = drift / scale
-    ups = sum(1 for g in gaps if g > 0)
-    downs = sum(1 for g in gaps if g < 0)
-    ev.update({'slope': slope, 'growth': growth, 'spread': spread,
-               'drift': drift, 'drift_rel': drift_rel, 'tail_ups': ups,
-               'tail_downs': downs, 'tail_dims': tail_d, 'tail_margins': tail_m})
-
-    # "Systematically rising" = most steps go up, the mean step is positive and
-    # it is a material fraction of the tail magnitude. A converging tail is
-    # either flat-with-noise (drift 0, rel 0) or decaying; a diverging one has
-    # drift_rel ~ 1.
-    if ups > downs and drift_rel > DRIFT_TOL_REL:
+    if not verdict.get('ok'):
+        pairs = [(d, round(m, 3)) for d, m in usable]
         raise DivergenceError(
-            f'margin diverges with dim: tail {list(zip(tail_d, [round(m, 3) for m in tail_m]))} '
-            f'rises {growth:+.3f} bits (slope {slope:+.4f} bits/dim, mean step '
-            f'{drift:+.4f} = {drift_rel:.2%} of the tail magnitude, {ups} up vs '
-            f'{downs} down). G2 requires convergence, not growth: finite-size '
-            f'artefact, void the result (施工文档 §7 R2)',
-            sweep=sweep, evidence=dict(ev, reason='growing-tail'))
+            f'G2 (experiment.converges) rejected the sweep: {pairs} -- '
+            f'{verdict.get("reason")}',
+            sweep=sweep, evidence=dict(evidence))
 
-    if granularity is not None and abs(growth) > granularity:
-        raise DivergenceError(
-            f'margin still moving {growth:+.3f} bits over the tail '
-            f'{[d for d, _ in tail_pts]} (granularity {granularity}): not settled',
-            sweep=sweep, evidence=dict(ev, reason='granularity'))
+    if granularity is not None:
+        last_step = float(verdict.get('last_step_abs') or 0.0)
+        if abs(last_step) > granularity:
+            raise DivergenceError(
+                f'margin still moving {last_step:+.3f} bits on the last step over '
+                f'{[d for d, _ in usable]} (granularity {granularity}): not settled',
+                sweep=sweep, evidence=dict(evidence, reason='granularity'))
 
     dimension_sweep.last_observed = observed
-    dimension_sweep.last_evidence = ev
+    dimension_sweep.last_evidence = evidence
     return sweep
 
 
