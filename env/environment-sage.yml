@@ -1,0 +1,12 @@
+# conda/mamba 环境（WSL2 内或 Linux 上）：
+#   micromamba create -f env/environment-sage.yml
+name: rsasage
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - sage=10.5
+  - fplll
+  - cypari2
+  - numpy
+  - matplotlib

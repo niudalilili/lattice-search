@@ -1,0 +1,5 @@
+# 原生 Windows 路径（pip 当前不可用，用 uv 安装）：
+#   uv pip install --python <python.exe> -r env/requirements-native.txt
+sympy>=1.13        # 多项式/结式，Sage 不在时的最小替代
+gmpy2>=2.2         # 大整数加速（可选）
+numpy>=2.0         # 数值实验与统计（可选）

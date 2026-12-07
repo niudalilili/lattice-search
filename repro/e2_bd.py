@@ -1,0 +1,412 @@
+"""E2 -- end-to-end BD/Coppersmith runner (docs/施工文档.md §6, experiment E2).
+
+One command turns a (family, m, t, delta) request into a measured run:
+
+    build instance -> generate shifts -> build lattice -> score (HH margin)
+      -> LLL -> short vectors -> integer polynomials -> resultant -> factors
+
+Usage
+-----
+    python repro/e2_bd.py --family bd_sublattice --bits 512 --delta 0.25 --m 4 --t 1
+    python repro/e2_bd.py --family bd_sublattice --bits 512 --delta 0.25 --sweep
+
+The single-run mode prints exactly one JSON object, as specified:
+
+    {family, m, t, bits, delta, dim, margin, reduce_seconds, recovered,
+     p_bits, q_bits}
+
+--sweep prints a table over m = 2..8 and appends one record per successful
+row to notes/experiments.jsonl through lattice_search.experiment.append.
+
+Honesty rules (why this script is more than a happy path)
+--------------------------------------------------------
+1. A non-positive margin is NOT a bug. It is printed as
+   "条件不满足，预期失败" and recorded with factor_recovered=false. The run is a
+   legitimate negative result; §7 G3 only demands an instance that resolves
+   where a bound is *claimed*.
+
+2. A positive margin that still yields no factor is reported as
+   recovered=false with the reason, never massaged into a success. The HH
+   margin is necessary, not sufficient: it says the short vectors are small
+   enough that they *should* vanish over Z at every integer root, which also
+   requires the algebraic independence of the two polynomials used.
+
+3. score() itself can raise (float zero pivot in lattice.log2_abs_det at
+   dim >= ~14, documented in experiment.py). The runner catches it, reports
+   margin=null with a note, and keeps going instead of crashing.
+
+4. An unregistered family, or a family that refuses its own parameters
+   (family_rect raises for m >= 2 because it is rank deficient), is turned into
+   a clear error line with exit code 2 -- never a traceback.
+
+5. The runner does NOT redefine "recovered". It asks
+   lattice_search.verify.recover_factors, which is the project's only
+   verification path.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_ROOT = os.path.dirname(_HERE)
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+from lattice_search import backends, experiment, instance as instance_mod  # noqa: E402
+from lattice_search import shift as shift_mod  # noqa: E402
+from lattice_search import verify  # noqa: E402
+from lattice_search.model import build_matrix  # noqa: E402
+
+__all__ = ['run_one', 'sweep', 'main', 'format_row', 'CONDITION_FAILED']
+
+#: Printed whenever margin <= 0, per the task spec.
+CONDITION_FAILED = '条件不满足，预期失败'
+
+DEFAULT_NOTES = os.path.join(_ROOT, 'notes', 'experiments.jsonl')
+
+
+class RunnerError(Exception):
+    """A clean, user-facing failure (shown without a traceback)."""
+
+
+# --------------------------------------------------------------------------- #
+# one experiment
+# --------------------------------------------------------------------------- #
+
+def make_instance(bits, delta, seed=None):
+    """A deterministic instance for a given seed, else a fresh random one."""
+    return instance_mod.gen_rsa(bits=bits, delta=delta, seed=seed)
+
+
+def generate_shifts(family, inst, m, t):
+    """Call the registered family, turning every failure into a RunnerError."""
+    if family not in shift_mod.FAMILIES:
+        raise RunnerError(
+            'unknown family %r; available: %s'
+            % (family, ', '.join(sorted(shift_mod.FAMILIES)) or '(none)'))
+    fn = shift_mod.FAMILIES[family]
+    params = {'m': m}
+    if 't' in _accepted_params(fn):
+        params['t'] = t
+    try:
+        return list(fn(inst.N, inst.e, **params))
+    except TypeError as exc:
+        raise RunnerError('family %r rejected parameters %r: %s'
+                          % (family, params, exc)) from exc
+    except (ValueError, KeyError) as exc:
+        raise RunnerError('family %r refused m=%r t=%r: %s'
+                          % (family, m, t, exc)) from exc
+
+
+def _accepted_params(fn):
+    """Which of (m, t) a family takes, so 'rect' (no t) is called correctly."""
+    import inspect
+    try:
+        names = set(inspect.signature(fn).parameters)
+    except (TypeError, ValueError):
+        return {'m', 't'}
+    return names
+
+
+def score_lattice(inst, shifts, rows=None, monos=None):
+    """HH margin, preferring the exact determinant.
+
+    model.score() routes through lattice.log2_abs_det, a float LU that has no
+    small-pivot guard: from roughly dim >= 14 at 256 bits (and already at
+    dim = 9 for 512 bits) the accumulator reaches det == 0.0 and math.log2
+    raises ValueError instead of returning -inf. That is a known defect of the
+    float route (experiment.py documents it and provides the exact Bareiss
+    replacement), not a property of the lattice.
+
+    This runner therefore computes the margin from the EXACT determinant via
+    experiment.manual_log2_abs_det whenever it has the rows, and falls back to
+    model.score() only if the exact route also fails. Both use the same
+    Howgrave-Graham inequality through bound.SuccessCondition, so the number is
+    directly comparable with every other margin in the project.
+
+    Returns (dim, margin or None, ok or None, note or '').
+    """
+    from lattice_search import bound
+    from lattice_search.model import score as _score
+
+    if rows is not None and monos is not None and len(rows) == len(monos):
+        try:
+            log2_det = experiment.manual_log2_abs_det(rows, monos)
+            if log2_det == float('-inf'):
+                return len(rows), None, None, (
+                    'exact determinant is 0: the basis is singular, no margin')
+            m_pow = max((s.e_power for s in shifts), default=0)
+            cond = bound.SuccessCondition(len(rows), log2_det, inst.log2_e, m_pow)
+            return cond.dim, cond.margin, cond.ok, ''
+        except Exception as exc:        # noqa: BLE001 - fall back, then report
+            exact_err = '%s: %s' % (type(exc).__name__, exc)
+    else:
+        exact_err = None
+
+    try:
+        sc = _score(inst, shifts)
+        return sc.dim, sc.margin, sc.ok, ''
+    except (ValueError, ZeroDivisionError, OverflowError) as exc:
+        note = ('no HH margin: exact route failed (%s) and the float route '
+                'raised %s (known lattice.log2_abs_det zero-pivot defect)'
+                % (exact_err or 'not attempted', type(exc).__name__))
+        return len(shifts), None, None, note
+
+
+def run_one(family, bits=512, delta=0.25, m=2, t=1, seed=None, count=8,
+            verify_factors=True):
+    """Run one E2 experiment and return a result dict.
+
+    The dict always carries the keys of the documented JSON line; extras
+    (notes, ok, dense) exist for the sweep and the tests.
+    """
+    t_start = time.time()
+    inst, secret = make_instance(bits, delta, seed)
+    shifts = generate_shifts(family, inst, m, t)
+    if not shifts:
+        raise RunnerError('family %r produced no shifts for m=%r t=%r'
+                          % (family, m, t))
+    rows, monos = build_matrix(inst, shifts)
+    dim = len(rows)
+    square = dim == len(monos)
+
+    dim, margin, ok, note = score_lattice(inst, shifts, rows, monos)
+    dim = len(rows)
+
+    recovered = False
+    reduce_seconds = None
+    notes = [n for n in [note] if n]
+    if not square:
+        notes.append('basis is rectangular (%d rows, %d monomials): no det, '
+                     'no HH margin' % (dim, len(monos)))
+        margin = None
+        ok = None
+
+    if margin is not None and margin <= 0:
+        notes.append(CONDITION_FAILED)
+    elif margin is None:
+        notes.append(CONDITION_FAILED)
+
+    # Only spend time on LLL when there is a lattice to reduce.
+    if verify_factors and dim > 0:
+        try:
+            t0 = time.time()
+            short = verify.short_vectors(rows, count=count)
+            reduce_seconds = time.time() - t0
+            del short
+            found = verify.recover_factors(inst, rows, monos, count=count)
+            recovered = found is not None
+            if found is not None:
+                p, q = found
+                if p * q != inst.N:
+                    notes.append('recover_factors returned a non-splitting pair '
+                                 '(bug in verify)')
+                    recovered = False
+            elif margin is not None and margin > 0:
+                notes.append('margin > 0 but no factor: the short vectors did '
+                             'not vanish over Z at the root (HH is necessary, '
+                             'not sufficient)')
+        except Exception as exc:            # noqa: BLE001 - reported, not hidden
+            notes.append('verification raised %s: %s' % (type(exc).__name__, exc))
+
+    p_bits = q_bits = None
+    if recovered:
+        found = verify.recover_factors(inst, rows, monos, count=count)
+        if found:
+            p_bits = found[0].bit_length()
+            q_bits = found[1].bit_length()
+
+    return {
+        'family': family,
+        'm': m,
+        't': t,
+        'bits': bits,
+        'delta': delta,
+        'dim': dim,
+        'margin': None if margin is None else round(float(margin), 3),
+        'reduce_seconds': None if reduce_seconds is None else round(reduce_seconds, 4),
+        'recovered': recovered,
+        'p_bits': p_bits,
+        'q_bits': q_bits,
+        # ---- extras (not part of the documented one-line JSON) ----
+        'ok': ok,
+        'square': square,
+        'monomials': len(monos),
+        'n_shifts': len(shifts),
+        'seed': seed,
+        'wall_seconds': round(time.time() - t_start, 3),
+        'notes': '; '.join(notes),
+        '_instance': inst,
+        '_shifts': shifts,
+        '_secret': secret,
+    }
+
+
+def _public(result):
+    """The exact JSON line the spec asks for (no private/seeded fields)."""
+    return {k: result[k] for k in
+            ('family', 'm', 't', 'bits', 'delta', 'dim', 'margin',
+             'reduce_seconds', 'recovered', 'p_bits', 'q_bits')}
+
+
+# --------------------------------------------------------------------------- #
+# sweep
+# --------------------------------------------------------------------------- #
+
+def sweep(family, bits=512, delta=0.25, m_range=range(2, 9), t=1, seed=None,
+          notes_path=None, append_records=True):
+    """Sweep m and, for every row that has a legitimate margin, record it.
+
+    Returns (rows, written_paths). Each row is the dict from run_one plus
+    'error' when the family refused that m.
+    """
+    rows = []
+    written = []
+    for m in m_range:
+        try:
+            res = run_one(family, bits=bits, delta=delta, m=m, t=t, seed=seed)
+        except RunnerError as exc:
+            rows.append({'family': family, 'm': m, 't': t, 'bits': bits,
+                         'delta': delta, 'dim': None, 'margin': None,
+                         'reduce_seconds': None, 'recovered': False,
+                         'p_bits': None, 'q_bits': None,
+                         'error': str(exc), 'notes': str(exc)})
+            continue
+        rows.append(res)
+        if append_records and res['margin'] is not None:
+            path = notes_path or DEFAULT_NOTES
+            try:
+                rec = to_record(res, family)
+                written.append(experiment.append(
+                    path, rec, allow_duplicate_id=True))
+            except Exception as exc:        # noqa: BLE001 - keep sweeping
+                res['notes'] = (res['notes'] + '; ' if res['notes'] else '') + \
+                    'record not written: %s' % exc
+    return rows, written
+
+
+def to_record(res, family):
+    """Map a run_one result onto the §5 ExperimentRecord contract."""
+    inst = res['_instance']
+    sc_ok = res['margin'] is not None and res['margin'] > 0
+    return experiment.make_record(
+        id='E2-%s-m%d-t%d-%db-d%04d' % (family.replace('_', '-'), res['m'],
+                                        res['t'], res['bits'],
+                                        int(round(res['delta'] * 1000))),
+        family=family,
+        N_bits=inst.N.bit_length(),
+        e_bits=inst.e.bit_length(),
+        dim=res['dim'],
+        log2_det=None,
+        backend=backends.available_backends()[0],
+        margin_bits=None if res['margin'] is None else float(res['margin']),
+        params={'m': res['m'], 't': res['t'], 'delta': res['delta']},
+        reduce_seconds=res['reduce_seconds'],
+        roots_found=1 if res['recovered'] else 0,
+        factor_recovered=bool(res['recovered']),
+        g1_manual_det=None,
+        g2_dim_sweep=None,
+        g3_root=bool(res['recovered']),
+        notes=res['notes'] or ('margin ok' if sc_ok else ''),
+    )
+
+
+def format_row(res):
+    """One fixed-width table line."""
+    margin = '     n/a' if res['margin'] is None else '%+8.2f' % res['margin']
+    dim = '  -' if res['dim'] is None else '%3d' % res['dim']
+    rec = 'yes' if res['recovered'] else 'no '
+    if res['margin'] is not None and res['margin'] <= 0:
+        flag = CONDITION_FAILED
+    elif res['dim'] is None:
+        flag = 'family refused'
+    elif res['recovered']:
+        flag = 'recovered'
+    else:
+        flag = 'margin ok, no root'
+    return '  m=%d t=%d  dim=%s  margin=%s  recovered=%s  %s' % (
+        res['m'], res['t'], dim, margin, rec, flag)
+
+
+# --------------------------------------------------------------------------- #
+# CLI
+# --------------------------------------------------------------------------- #
+
+def _build_parser():
+    p = argparse.ArgumentParser(
+        prog='e2_bd.py',
+        description='E2 end-to-end runner: shifts -> lattice -> LLL -> factors.')
+    p.add_argument('--family', default='bd_sublattice',
+                   help='registered shift family (default: bd_sublattice)')
+    p.add_argument('--bits', type=int, default=512)
+    p.add_argument('--delta', type=float, default=0.25)
+    p.add_argument('--m', type=int, default=2)
+    p.add_argument('--t', type=int, default=1)
+    p.add_argument('--seed', type=int, default=None,
+                   help='fix the instance; omit for a fresh random one')
+    p.add_argument('--count', type=int, default=8,
+                   help='short vectors fed to verification')
+    p.add_argument('--sweep', action='store_true', help='sweep m=2..8')
+    p.add_argument('--m-max', type=int, default=8, help='last m in --sweep')
+    p.add_argument('--notes', default=None, help='experiments.jsonl path')
+    p.add_argument('--no-record', action='store_true',
+                   help='do not append to notes/experiments.jsonl')
+    p.add_argument('--list-families', action='store_true')
+    p.add_argument('--json', action='store_true',
+                   help='sweep: also emit the rows as JSON lines')
+    return p
+
+
+def main(argv=None):
+    args = _build_parser().parse_args(argv)
+
+    if args.list_families:
+        names = sorted(shift_mod.FAMILIES)
+        print('registered families: %s' % (', '.join(names) or '(none)'))
+        return 0
+
+    if args.sweep:
+        rows, written = sweep(args.family, bits=args.bits, delta=args.delta,
+                              m_range=range(2, args.m_max + 1), t=args.t,
+                              seed=args.seed, notes_path=args.notes,
+                              append_records=not args.no_record)
+        print('E2 sweep: family=%s bits=%d delta=%s t=%d'
+              % (args.family, args.bits, args.delta, args.t))
+        print()
+        for res in rows:
+            print(format_row(res))
+        if args.json:
+            for res in rows:
+                print(json.dumps({k: res.get(k) for k in
+                                  ('family', 'm', 't', 'dim', 'margin',
+                                   'recovered', 'notes')}, ensure_ascii=False))
+        ok = sum(1 for r in rows if r['recovered'])
+        pos = sum(1 for r in rows if r['margin'] is not None and r['margin'] > 0)
+        print()
+        print('summary: %d rows, %d with margin > 0, %d recovered factors'
+              % (len(rows), pos, ok))
+        if written:
+            print('appended %d record(s) to %s' % (len(written),
+                                                   args.notes or DEFAULT_NOTES))
+        else:
+            print('no records appended')
+        return 0
+
+    try:
+        res = run_one(args.family, bits=args.bits, delta=args.delta, m=args.m,
+                      t=args.t, seed=args.seed, count=args.count)
+    except RunnerError as exc:
+        print('error: %s' % exc, file=sys.stderr)
+        return 2
+    print(json.dumps(_public(res), ensure_ascii=False))
+    if res['notes']:
+        print('# ' + res['notes'], file=sys.stderr)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

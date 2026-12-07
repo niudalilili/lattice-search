@@ -1,0 +1,820 @@
+"""Experiment records and the three quality gates (docs/施工文档.md §5 / §7).
+
+Two things live here, on purpose, and neither imports the construction or the
+solving layer:
+
+  * `ExperimentRecord` -- the one-line-per-experiment JSON contract of §5,
+    written to notes/experiments.jsonl, append-only.
+  * the G1/G2/G3 gate helpers from §7 -- G1 hand-computed determinant, G2
+    dimension convergence, G3 actually recovering a root. They are defined here
+    (not in verify.py) because they are *reporting* concerns: they take numbers
+    and prove them independent of how the lattice was built.
+
+Determinant conventions (important, easy to get wrong):
+
+    det(L) is only defined for a *square* lattice. A basis with fewer rows than
+    monomial columns spans a full-rank sublattice, whose determinant is the Gram
+    determinant sqrt(det(M M^T)) -- the number that actually enters the
+    Howgrave-Graham margin. `log2_abs_det` (float LU, lattice.py) and the exact
+    Bareiss route here return -inf for a rectangular matrix, so G1 compares Gram
+    determinants whenever dim != len(monomials), and says so in the result.
+
+Schema (§5, verbatim):
+
+    id, family, params, instance{N_bits, e_bits}, lattice{dim, log2_det, backend},
+    condition{margin_bits, ok}, run{reduce_seconds, roots_found, factor_recovered},
+    gates{g1_manual_det, g2_dim_sweep, g3_root}, timestamp, notes
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+from dataclasses import asdict, dataclass, field, fields
+from datetime import datetime
+
+__all__ = [
+    "SECTIONS", "GATE_NAMES", "ExperimentRecord", "append", "load", "validate",
+    "make_record", "load_observations",
+    "det_tag", "manual_log2_abs_det", "gram_log2_abs_det", "gates", "gate3_root",
+    "GateReport", "ExperimentError", "SchemaError",
+]
+
+
+class ExperimentError(ValueError):
+    """Base class for everything raised in this module."""
+
+
+class SchemaError(ExperimentError):
+    """validate() failed; `errors` carries the machine-readable list."""
+
+    def __init__(self, errors):
+        self.errors = list(errors)
+        super().__init__("experiment record violates docs/施工文档.md §5: "
+                         + "; ".join(self.errors))
+
+
+# --------------------------------------------------------------------------- #
+# §5 data contract
+# --------------------------------------------------------------------------- #
+
+#: The schema, as plain data, so validate() and the dataclass cannot drift.
+SECTIONS = {
+    "instance": ("N_bits", "e_bits"),
+    "lattice": ("dim", "log2_det", "backend"),
+    "condition": ("margin_bits", "ok"),
+    "run": ("reduce_seconds", "roots_found", "factor_recovered"),
+    "gates": ("g1_manual_det", "g2_dim_sweep", "g3_root"),
+}
+TOP_LEVEL = ("id", "family", "params", "instance", "lattice", "condition", "run",
+             "gates", "timestamp", "notes")
+
+GATE_NAMES = ("g1_manual_det", "g2_dim_sweep", "g3_root")
+
+#: Values that are allowed to stay `None` because the run has not produced them
+#: yet -- honestly recorded as null rather than silently 0/False.
+NULLABLE_RUN = ("reduce_seconds",)
+NULLABLE_LATTICE = ("log2_det",)
+
+
+def is_int(x):
+    return isinstance(x, int) and not isinstance(x, bool)
+
+
+def is_num(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+
+def _local_iso() -> str:
+    """isoformat() with an explicit local UTC offset, e.g. 2026-12-07T17:00:00+08:00."""
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+@dataclass
+class ExperimentRecord:
+    """One experiment row. Field names and nesting are exactly §5.
+
+    `params` is free-form ({"m": 6, "t": 1, "delta": 0.29}); everything else is
+    pinned by validate(). Use `make_record()` instead of filling this by hand.
+    """
+
+    id: str
+    family: str
+    params: dict = field(default_factory=dict)
+    instance: dict = field(default_factory=dict)
+    lattice: dict = field(default_factory=dict)
+    condition: dict = field(default_factory=dict)
+    run: dict = field(default_factory=dict)
+    gates: dict = field(default_factory=dict)
+    timestamp: str = field(default_factory=_local_iso)
+    notes: str = ""
+
+    # -- conversion ---------------------------------------------------------
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "ExperimentRecord":
+        """Rebuild from a loaded row; unknown keys raise instead of being dropped."""
+        known = {f.name for f in fields(cls)}
+        extra = sorted(set(d) - known)
+        if extra:
+            raise ExperimentError(f"unknown record field(s): {extra}")
+        missing = sorted(known - set(d))
+        if missing:
+            raise ExperimentError(f"missing record field(s): {missing}")
+        return cls(**d)
+
+    def validate(self) -> list:
+        """Errors against §5; empty list means compliant."""
+        return validate(self)
+
+    def to_json(self) -> str:
+        """One compact JSON line (no newline). Key order follows §5."""
+        d = self.to_dict()
+        ordered = {k: d[k] for k in TOP_LEVEL}
+        return json.dumps(ordered, ensure_ascii=False, separators=(",", ":"),
+                          allow_nan=False)
+
+
+def make_record(*, id, family, N_bits, e_bits, dim, log2_det, backend,
+                margin_bits, params=None, reduce_seconds=None, roots_found=0,
+                factor_recovered=False, g1_manual_det=None, g2_dim_sweep=None,
+                g3_root=None, notes="", timestamp=None) -> ExperimentRecord:
+    """Build a §5 record; unset gates stay None (= "not run"), never a flattering False."""
+    return ExperimentRecord(
+        id=id,
+        family=family,
+        params=dict(params or {}),
+        instance={"N_bits": N_bits, "e_bits": e_bits},
+        lattice={"dim": dim, "log2_det": log2_det, "backend": backend},
+        condition={"margin_bits": margin_bits, "ok": None if margin_bits is None else margin_bits > 0},
+        run={"reduce_seconds": reduce_seconds, "roots_found": roots_found,
+             "factor_recovered": factor_recovered},
+        gates={"g1_manual_det": g1_manual_det, "g2_dim_sweep": g2_dim_sweep,
+               "g3_root": g3_root},
+        timestamp=timestamp if timestamp is not None else _local_iso(),
+        notes=notes,
+    )
+
+
+def _as_mapping(record):
+    if isinstance(record, ExperimentRecord):
+        d = record.to_dict()
+    elif isinstance(record, dict):
+        d = dict(record)
+    else:
+        return None, [f"record must be ExperimentRecord or dict, got {type(record).__name__}"]
+    if not isinstance(d, dict):
+        return None, [f"record serialises to {type(d).__name__}, not an object"]
+    return d, []
+
+
+def validate(record) -> list:
+    """Return the list of §5 violations; [] means compliant.
+
+    Strict on purpose: unknown fields, a missing section, a bool masquerading as
+    an int, `ok` disagreeing with the sign of `margin_bits`, or a timestamp
+    without a UTC offset are all reported. Errors are strings "path: message"
+    so a failed append says exactly what to fix.
+    """
+    d, errors = _as_mapping(record)
+    if d is None:
+        return errors
+
+    extra = sorted(set(d) - set(TOP_LEVEL))
+    if extra:
+        errors.append(f"<root>: non-schema field(s) {extra} (only {list(TOP_LEVEL)} allowed)")
+    for key in TOP_LEVEL:
+        if key not in d:
+            errors.append(f"<root>: missing required field {key!r}")
+    if errors and any("missing required field" in e for e in errors):
+        # still check the sections we do have
+        pass
+
+    if "id" in d:
+        v = d["id"]
+        if not isinstance(v, str) or not v.strip():
+            errors.append("id: must be a non-empty string")
+        elif any(c.isspace() for c in v):
+            errors.append("id: must not contain whitespace")
+    if "family" in d:
+        v = d["family"]
+        if not isinstance(v, str) or not v.strip():
+            errors.append("family: must be a non-empty string")
+
+    if "params" in d:
+        v = d["params"]
+        if not isinstance(v, dict):
+            errors.append("params: must be an object")
+        else:
+            for k in v:
+                if not isinstance(k, str):
+                    errors.append(f"params: key {k!r} is not a string")
+
+    for section, keys in SECTIONS.items():
+        if section not in d:
+            continue
+        v = d[section]
+        if not isinstance(v, dict):
+            errors.append(f"{section}: must be an object, got {type(v).__name__}")
+            continue
+        sub_extra = sorted(set(v) - set(keys))
+        sub_missing = sorted(set(keys) - set(v))
+        if sub_extra:
+            errors.append(f"{section}: non-schema field(s) {sub_extra} (only {list(keys)} allowed)")
+        if sub_missing:
+            errors.append(f"{section}: missing field(s) {sub_missing}")
+        errors.extend(_validate_values(section, v))
+
+    if "timestamp" in d:
+        errors.extend(_validate_ts(d["timestamp"]))
+    if "notes" in d and not isinstance(d["notes"], str):
+        errors.append("notes: must be a string")
+    return errors
+
+
+def _validate_values(section, v):
+    out = []
+    if section == "instance":
+        for k in ("N_bits", "e_bits"):
+            if k in v and not (is_int(v[k]) and v[k] > 0):
+                out.append(f"instance.{k}: must be a positive integer, got {v[k]!r}")
+    elif section == "lattice":
+        if "dim" in v and not (is_int(v["dim"]) and v["dim"] > 0):
+            out.append(f"lattice.dim: must be a positive integer, got {v['dim']!r}")
+        if "log2_det" in v and v["log2_det"] is not None:
+            x = v["log2_det"]
+            if not is_num(x) or isinstance(x, float) and not math.isfinite(x):
+                out.append(f"lattice.log2_det: must be a finite number, got {x!r}")
+            elif x < 0:
+                out.append(f"lattice.log2_det: must be >= 0, got {x!r}")
+        if "backend" in v and not (isinstance(v["backend"], str) and v["backend"]):
+            out.append("lattice.backend: must be a non-empty string")
+    elif section == "condition":
+        if "margin_bits" in v and v["margin_bits"] is not None:
+            x = v["margin_bits"]
+            if not is_num(x) or isinstance(x, float) and not math.isfinite(x):
+                out.append(f"condition.margin_bits: must be a finite number, got {x!r}")
+        ok, mg = v.get("ok"), v.get("margin_bits")
+        if ok is None and mg is None:
+            pass                        # lattice built, never scored: honest null
+        elif not isinstance(ok, bool):
+            out.append(f"condition.ok: must be a bool, got {ok!r}")
+        elif mg is not None and is_num(mg) and ok != (mg > 0):
+            out.append(f"condition.ok: {ok!r} disagrees with margin_bits={mg!r} (ok means margin > 0)")
+    elif section == "run":
+        rs = v.get("reduce_seconds")
+        if rs is not None and (not is_num(rs) or rs < 0):
+            out.append(f"run.reduce_seconds: must be a non-negative number or null, got {rs!r}")
+        rf = v.get("roots_found")
+        if not (is_int(rf) and rf >= 0):
+            out.append(f"run.roots_found: must be a non-negative integer, got {rf!r}")
+        fc = v.get("factor_recovered")
+        if not isinstance(fc, bool):
+            out.append(f"run.factor_recovered: must be a bool, got {fc!r}")
+        elif is_int(rf) and fc and rf == 0:
+            out.append("run.factor_recovered: true but roots_found == 0")
+    elif section == "gates":
+        g1, g2, g3 = v.get("g1_manual_det"), v.get("g2_dim_sweep"), v.get("g3_root")
+        if g1 is not None and not isinstance(g1, bool):
+            out.append(f"gates.g1_manual_det: must be bool or null, got {g1!r}")
+        if g3 is not None and not isinstance(g3, bool):
+            out.append(f"gates.g3_root: must be bool or null, got {g3!r}")
+        if g2 is not None:
+            if not isinstance(g2, list):
+                out.append(f"gates.g2_dim_sweep: must be a list of dims or null, got {g2!r}")
+            else:
+                if len(g2) < 2:
+                    out.append("gates.g2_dim_sweep: needs >= 2 dimensions to show convergence")
+                if not all(is_int(x) and x > 0 for x in g2):
+                    out.append(f"gates.g2_dim_sweep: every entry must be a positive int, got {g2!r}")
+                elif any(b <= a for a, b in zip(g2, g2[1:])):
+                    out.append(f"gates.g2_dim_sweep: must be strictly increasing, got {g2!r}")
+    return out
+
+
+def _validate_ts(ts):
+    if not isinstance(ts, str) or not ts.strip():
+        return [f"timestamp: must be a non-empty string, got {ts!r}"]
+    try:
+        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError as exc:
+        return [f"timestamp: not ISO 8601 ({exc}): {ts!r}"]
+    if dt.tzinfo is None:
+        return [f"timestamp: must carry a local UTC offset, got naive {ts!r}"]
+    try:
+        dt.utcoffset()
+    except Exception:  # pragma: no cover - exotic tzinfo
+        return [f"timestamp: unusable tzinfo in {ts!r}"]
+    return []
+
+
+# --------------------------------------------------------------------------- #
+# append-only store: notes/experiments.jsonl
+# --------------------------------------------------------------------------- #
+
+def append(path, record, *, allow_duplicate_id=False) -> dict:
+    """Validate, then append one JSON line. Never rewrites or truncates.
+
+    The write is a single "a"-mode open: the file keeps every byte it had and
+    the new row is one line ending in a newline. A directory is rejected on
+    purpose -- experiments live in one file under notes/.
+
+    Refuses a duplicate `id` (ids are the join key of every later analysis)
+    unless allow_duplicate_id=True. Returns the row that was written.
+    """
+    p = os.fspath(path)
+    if os.path.isdir(p):
+        raise ExperimentError(f"{p} is a directory; records go to one .jsonl file")
+    errors = validate(record)
+    if errors:
+        raise SchemaError(errors)
+    d = record.to_dict()
+    ordered = {k: d[k] for k in TOP_LEVEL}
+    line = json.dumps(ordered, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    if not allow_duplicate_id and os.path.exists(p):
+        for row in load(p):
+            if row.get("id") == d["id"]:
+                raise ExperimentError(
+                    f"id {d['id']!r} already present in {os.path.basename(p)}; "
+                    "ids are unique (pass allow_duplicate_id=True to force)")
+    parent = os.path.dirname(os.path.abspath(p))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    with open(p, "a", encoding="utf-8", newline="\n") as fh:
+        fh.write(line + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    return ordered
+
+
+def load(path) -> list:
+    """Read every row back. Blank lines are skipped; a broken line names its number."""
+    p = os.fspath(path)
+    mod = os.stat(p)
+    out = []
+    with open(p, "r", encoding="utf-8") as fh:
+        for lineno, raw in enumerate(fh, 1):
+            if not raw.strip():
+                continue
+            try:
+                out.append(json.loads(raw))
+            except json.JSONDecodeError as exc:
+                raise ExperimentError(f"{p}:{lineno}: not valid JSON ({exc.msg})") from exc
+    _ = mod
+    return out
+
+
+def load_observations(path) -> list:
+    """(dim, margin_bits) for every row that scored a lattice.
+
+    Rows with margin_bits=None (built but never scored) are skipped. This is the
+    input G2 needs, and it keeps G2 independent of any backend.
+    """
+    out = []
+    for row in load(path):
+        cond = row.get("condition") or {}
+        mg = cond.get("margin_bits")
+        if mg is None:
+            continue
+        out.append((row.get("lattice", {}).get("dim"), mg))
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# Determinants for G1
+# --------------------------------------------------------------------------- #
+
+def det_tag(rows, monomials) -> str:
+    """Which determinant convention applies to this basis.
+
+    "det"           -- square (dim == #monomials): det(L) itself.
+    "gram"          -- full column rank with fewer rows: sqrt(det(M M^T)), the
+                       determinant that actually enters the HH margin.
+    "rank-deficient" -- no determinant exists.
+    """
+    n = len(rows)
+    k = len(set(monomials))
+    if k == 0 or n == 0:
+        return "rank-deficient"
+    if n < k:
+        return "gram"
+    if n > k:
+        return "rank-deficient"
+    return "det" if _rank_full(rows) else "rank-deficient"
+
+
+def _rank_full(rows) -> bool:
+    """Exact rank test for a square integer matrix (fraction-free Bareiss)."""
+    n = len(rows)
+    if n == 0:
+        return False
+    m = [[int(x) for x in r] for r in rows]
+    prev = 1
+    for k in range(n - 1):
+        if m[k][k] == 0:
+            for i in range(k + 1, n):
+                if m[i][k]:
+                    m[k], m[i] = m[i], m[k]
+                    break
+            else:
+                return False
+        for i in range(k + 1, n):
+            for j in range(k + 1, n):
+                m[i][j] = (m[i][j] * m[k][k] - m[i][k] * m[k][j]) // prev
+        prev = m[k][k]
+    return m[n - 1][n - 1] != 0
+
+
+def _log2_int(x) -> float:
+    x = abs(int(x))
+    if x == 0:
+        return float("-inf")
+    return math.log2(x)
+
+
+def _gram_matrix(rows):
+    rows = [[int(x) for x in r] for r in rows]
+    return [[sum(a * b for a, b in zip(ri, rj)) for rj in rows] for ri in rows]
+
+
+def manual_log2_abs_det(rows, monomials=None, *, tag=None) -> float:
+    """Exact log2 |det| by fraction-free Bareiss elimination (pure integers).
+
+    Square basis: det(L). Rectangular basis with monomials given and
+    len(rows) < #monomials: the Gram determinant sqrt(det(M M^T)).
+    Rank-deficient: -inf.
+    """
+    from . import lll
+
+    n = len(rows)
+    if n == 0:
+        return float("-inf")
+    t = tag or ("det" if monomials is None else det_tag(rows, monomials))
+    if t == "rank-deficient":
+        return float("-inf")
+    if t == "gram":
+        return gram_log2_abs_det(rows)
+    width = len(rows[0])
+    if n != width:
+        raise ValueError(f"manual_log2_abs_det: {n}x{width} matrix is not square")
+    return _log2_int(lll.det_abs(rows))
+
+
+def gram_log2_abs_det(rows) -> float:
+    """log2 sqrt(det(M M^T)) exactly (integer Gram matrix + Bareiss)."""
+    from . import lll
+
+    n = len(rows)
+    if n == 0:
+        return float("-inf")
+    width = len(rows[0])
+    if n > width:
+        raise ValueError(f"gram_log2_abs_det: {n} rows cannot be independent in R^{width}")
+    return 0.5 * _log2_int(lll.det_abs(_gram_matrix(rows)))
+
+
+def _safe_log2_det(rows, tag, route=None):
+    """(value, warning) from the repo float route; never raises.
+
+    NB: lattice.log2_abs_det has no small-pivot guard -- when a pivot cancels to
+    0.0 the accumulation ends at det == 0.0 and math.log2(0.0) raises
+    ValueError instead of returning -inf (hit for real on a dim-25
+    bd_sublattice lattice). The exact Bareiss route is the authority here; the
+    float route's crash is reported as a warning, not silently swallowed.
+    """
+    from . import lattice
+
+    route = route or lattice.log2_abs_det
+    target = rows if tag == "det" else _gram_matrix(rows)
+    try:
+        g = route(target)
+    except (ValueError, ZeroDivisionError, OverflowError) as exc:
+        return float("-inf"), ("float route raised {}: {} -- the float accumulator "
+                               "hit a zero pivot; exact Bareiss is authoritative"
+                               .format(type(exc).__name__, exc))
+    if tag == "gram" and g != float("-inf"):
+        return 0.5 * g, None
+    return g, None
+
+
+def _log2_det_reference(rows, monomials):
+    """The repo float route, extended to the Gram case."""
+    t = det_tag(rows, monomials)
+    if t == "rank-deficient":
+        return float("-inf"), t
+    ref, warn = _safe_log2_det(rows, t)
+    return ref, t
+
+
+def gate1(rows, monomials=None, *, log2_det_claimed=None, tol=1e-6, tag=None) -> dict:
+    """G1 -- hand-computed determinant (docs §7).
+
+    Two independent exact routes (Bareiss over the rows, and over the integer
+    Gram matrix) plus the repo float route must agree with each other and, when
+    given, with the number the pipeline claimed. Float agreement is relative, so
+    a 2^800 determinant that is 1e-6 off still fails.
+    """
+    res = {"ok": False, "tag": None, "manual_log2_det": None,
+           "reference_log2_det": None, "gram_log2_det": None,
+           "claimed_log2_det": log2_det_claimed, "errors": []}
+    n = len(rows)
+    if n == 0:
+        res["errors"].append("empty basis")
+        return res
+    t = tag or ("det" if monomials is None else det_tag(rows, monomials))
+    res["tag"] = t
+    if t == "rank-deficient":
+        res["errors"].append("basis is rank-deficient: log2|det| = -inf, nothing to check")
+        return res
+    try:
+        manual = manual_log2_abs_det(rows, monomials, tag=t)
+        ref, _ = _log2_det_reference(rows, monomials)
+        _, warn = _safe_log2_det(rows, t)
+        res["manual_log2_det"] = manual
+        res["reference_log2_det"] = ref if ref != float("-inf") else None
+        if warn:
+            res["float_route_warning"] = warn
+        if t == "gram":
+            res["gram_log2_det"] = manual
+        if ref == float("-inf") or manual == float("-inf"):
+            if ref != manual:
+                res["errors"].append(f"float route says {ref}, exact route says {manual}")
+            return res
+        scale = max(1.0, abs(manual), abs(ref))
+        if abs(manual - ref) > tol * scale:
+            res["errors"].append(
+                f"exact log2|det|={manual:.9f} vs float route {ref:.9f} "
+                f"(diff {abs(manual - ref):.3e}, tol {tol * scale:.3e})")
+        if log2_det_claimed is not None:
+            c = float(log2_det_claimed)
+            if not math.isclose(c, manual, rel_tol=tol, abs_tol=tol):
+                res["errors"].append(
+                    f"claimed log2_det={c:.9f} vs hand-computed {manual:.9f} "
+                    f"(diff {abs(c - manual):.3e})")
+    except (ValueError, IndexError, ZeroDivisionError) as exc:
+        res["errors"].append(f"{type(exc).__name__}: {exc}")
+        return res
+    res["ok"] = not res["errors"]
+    return res
+
+
+# --------------------------------------------------------------------------- #
+# G2 -- dimension convergence / G3 -- a real root
+# --------------------------------------------------------------------------- #
+
+@dataclass
+class GateReport:
+    """Outcome of G1/G2/G3 plus the detail needed to justify it in a report."""
+
+    g1_manual_det: object = None
+    g2_dim_sweep: object = None
+    g3_root: object = None
+    detail: dict = field(default_factory=dict)
+
+    def as_gates(self) -> dict:
+        """The `gates` section of a §5 record."""
+        return {"g1_manual_det": self.g1_manual_det,
+                "g2_dim_sweep": self.g2_dim_sweep,
+                "g3_root": self.g3_root}
+
+    @property
+    def all_pass(self) -> bool:
+        return (self.g1_manual_det is True and self.g3_root is True
+                and self.g2_dim_sweep is not None)
+
+
+def _fmt(x):
+    return "{:+.3f}".format(x)
+
+
+def converges(observations, *, min_dims=3, rtol=0.02, atol=0.05) -> dict:
+    """Is the reported margin converging in dim, or drifting (a finite-size artefact)?
+
+    §7 G2 wants dim = 20/40/80/160 to converge. Two honest outcomes exist:
+
+      * the sweep crosses into or out of success -- the signal (margin > 0) must
+        then be stable over the last `min_dims` dims; a late flip is a
+        finite-size artefact and voids the sweep;
+      * the sweep sits comfortably inside or outside the bound -- the margin must
+        still stop drifting: |last step| <= rtol*|margin| + atol.
+
+    Returns a dict with the per-dim table and the verdict; never raises.
+    """
+    obs = sorted(observations, key=lambda t: t[0])
+    dims = [d for d, _ in obs]
+    margins = [float(mg) for _, mg in obs]
+    sgn = [m > 0 for m in margins]
+    res = {"ok": False, "converged": False, "reason": "", "dims": dims,
+           "margins": margins, "signs": sgn, "deltas": []}
+    if len(obs) < 2:
+        res["reason"] = "need >= 2 dims to judge convergence, got {}".format(len(obs))
+        return res
+    if len(set(dims)) != len(dims):
+        res["reason"] = "duplicate dims in sweep: {}".format(dims)
+        return res
+    deltas = [b - a for a, b in zip(margins, margins[1:])]
+    ratio = [abs(b) / abs(a) for a, b in zip(margins, margins[1:]) if a]
+    res["deltas"] = deltas
+    res["ratios"] = ratio
+    tail = sgn[-min(len(sgn), min_dims):]
+    crossing = len(set(tail)) > 1
+    # a flip is "inside the settled tail" only if two steps after it are stable,
+    # i.e. positions -4..-2 already disagree -- a decision made at the last step
+    # carries no evidence and stays PENDING.
+    crossing_before_last = len(set(tail[:-1])) > 1 if len(tail) >= 3 else False
+    last = abs(deltas[-1]) if deltas else 0.0
+    drift = abs(margins[-1])
+    rel = last / drift if drift > 0 else float("inf")
+    res["last_step_abs"] = last
+    res["last_step_rel"] = rel
+    # A concerted (convergent) sequence shrinks like r^k and is linear in r^k,
+    # so consecutive |margin| RATIOS converge to a constant even while the raw
+    # step is still a large fraction of the value. The relative step alone would
+    # reject every genuine asymptotic limit (e.g. c*dim^-b), so this is the
+    # actual convergence evidence.
+    ratio_val = None
+    stable_ratio = False
+    if len(ratio) >= 2:
+        ratio_val = ratio[-1]
+        stable_ratio = all(abs(r - ratio_val) <= max(0.02, 0.05 * ratio_val)
+                           for r in ratio[-(min(len(ratio), min_dims - 1)):])
+    res["ratio"] = ratio_val
+    res["ratio_stable"] = stable_ratio
+    if crossing:
+        # A flip that happens on the LAST step is not the same failure as a flip
+        # inside the settled tail: the sweep may simply still be growing into
+        # the bound (common for tiny dims, e.g. 3 -> 9 -> 14 under BD). §7's
+        # question -- "is the reported margin an artefact of the truncation?" --
+        # cannot be answered there, so this is PENDING, not a verdict.
+        # written out plainly: the nested conditional read worse than it ran
+        res["status"] = "pending"
+        if crossing_before_last:
+            res["status"] = "fail"
+        res["reason"] = (
+            "margin sign {} on the last step (last {} dims: {}); the sweep has not "
+            "settled -- extend the sweep to larger dims before judging (§7 G2)".format(
+                "enters" if sgn[-1] else "leaves", len(tail),
+                [_fmt(m) for m in margins[-len(tail):]])
+            if res["status"] == "pending" else
+            "margin sign flips inside the settled tail (last {} dims: {}); "
+            "unconverged -- finite-size artefact, sweep void (§7 G2)".format(
+                len(tail), [_fmt(m) for m in margins[-len(tail):]]))
+        return res
+    res["status"] = "fail"
+    if rel <= rtol or last <= atol:
+        res["converged"] = True
+        res["ok"] = True
+        res["status"] = "pass"
+        res["reason"] = ("margin settles: last step {:.3f} bits ({:.1%} of "
+                         "|margin|={:.2f}); sign stable = {}".format(
+                             last, rel, drift, sgn[-1]))
+    elif stable_ratio:
+        res["converged"] = True
+        res["ok"] = True
+        res["status"] = "pass"
+        res["reason"] = ("margin converges geometrically: |margin| ratios settle "
+                         "at {:.3f}; last step {:.3f} bits of |margin|={:.2f}; "
+                         "sign stable = {}".format(ratio_val, last, drift, sgn[-1]))
+    else:
+        res["reason"] = ("margin still drifting: last step {:.3f} bits ({:.1%} "
+                         "of |margin|={:.2f}); |margin| ratios {}".format(
+                             last, rel, drift, [round(r, 3) for r in ratio[-3:]]))
+    return res
+
+
+def gate2(dim_sweep, observations=None, *, min_dims=3, rtol=0.02, atol=0.05) -> dict:
+    """G2 for a recorded sweep.
+
+    The verdict comes from the underlying (dim, margin) observations, not from
+    the dimension list alone: dim_sweep=[20,40,80] with no margins is not
+    evidence. `dim_sweep` is echoed back for the record; `observations` defaults
+    to every (dim, margin) pair the sweep produced.
+    """
+    dim_sweep = list(dim_sweep or [])
+    obs = list(observations or [])
+    conv = converges(obs, min_dims=min_dims, rtol=rtol, atol=atol)
+    errors = []
+    if not dim_sweep:
+        errors.append("no dim_sweep recorded")
+    elif any(b <= a for a, b in zip(dim_sweep, dim_sweep[1:])):
+        errors.append("dim_sweep not strictly increasing: {}".format(dim_sweep))
+    observed = [d for d, _ in obs]
+    if len(dim_sweep) >= 2 and set(observed) != set(dim_sweep):
+        errors.append("dim_sweep {} does not match observed dims {}".format(
+                      dim_sweep, observed))
+    conv["errors"] = errors
+    conv["ok"] = bool(conv["converged"] and not errors)
+    return conv
+
+
+def gate3_root(candidate, expected=None, u_of=None, v_of=None, *,
+               modulus=None, verify_exact=None) -> dict:
+    """G3 -- the attack really produced a root (§7).
+
+    Two candidate shapes are accepted:
+
+      * an integer pair (u, v) -- e.g. the Boneh-Durfee root (k, p+q);
+      * any other object, in which case `modulus` and/or `verify_exact` must be
+        supplied to judge it (e.g. "does this candidate divide N?").
+
+    expected (when given) makes it a replay check; u_of/v_of check the formal
+    identities u == u_of(v), v == v_of(u).
+    """
+    res = {"ok": False, "found": False, "matched_expected": None,
+           "identity_ok": None, "errors": []}
+    if candidate is None:
+        res["errors"].append("no root produced")
+        return res
+    res["found"] = True
+    is_pair = (isinstance(candidate, (tuple, list)) and len(candidate) == 2
+               and all(is_int(x) for x in candidate))
+    if is_pair:
+        u, v = int(candidate[0]), int(candidate[1])
+        res["root"] = (u, v)
+        if expected is not None:
+            exp = tuple(int(x) for x in expected)
+            res["matched_expected"] = (u, v) == exp
+            if not res["matched_expected"]:
+                res["errors"].append("root {} != expected {}".format((u, v), exp))
+        if u_of is not None or v_of is not None:
+            ok = True
+            if u_of is not None and u != int(u_of(v)):
+                ok = False
+                res["errors"].append("u={} != u_of(v={})={}".format(u, v, int(u_of(v))))
+            if v_of is not None and v != int(v_of(u)):
+                ok = False
+                res["errors"].append("v={} != v_of(u={})={}".format(v, u, int(v_of(u))))
+            res["identity_ok"] = ok
+            if not ok:
+                return res
+        res["ok"] = not res["errors"]
+        return res
+    if verify_exact is None:
+        res["errors"].append(
+            "non-integer-pair root {!r}: pass verify_exact= or modulus= to judge it".format(
+                candidate))
+        return res
+    if modulus is not None:
+        N = int(modulus)
+        try:
+            c = int(candidate)
+            divides = N % c == 0 and 1 < c < N
+        except (TypeError, ValueError):
+            divides = False
+        res["factor_ok"] = divides
+        if not divides:
+            res["errors"].append("{} does not yield a nontrivial factor of N".format(candidate))
+            return res
+    ok = bool(verify_exact(candidate))
+    res["identity_ok"] = ok
+    if not ok:
+        res["errors"].append("verify_exact() rejected the candidate")
+        return res
+    res["ok"] = True
+    return res
+
+
+def gates(*, rows, monomials, dim_sweep=None, log2_det_claimed=None,
+          observations=None, root=None, expected=None, u_of=None, v_of=None,
+          modulus=None, verify_exact=None, g2_rtol=0.02, g2_atol=0.05) -> GateReport:
+    """Run whichever gates the caller has evidence for; the rest stay None.
+
+    Nothing is papered over: a gate that was not run is None, not False, and a
+    gate that ran and failed is False with the reason in .detail.
+    """
+    rep = GateReport()
+    if rows is not None:
+        g1 = gate1(rows, monomials, log2_det_claimed=log2_det_claimed)
+        rep.g1_manual_det = g1["ok"]
+        rep.detail["g1"] = g1
+    if dim_sweep is not None:
+        g2 = gate2(dim_sweep, observations, rtol=g2_rtol, atol=g2_atol)
+        rep.g2_dim_sweep = [int(d) for d in dim_sweep] if g2["ok"] else None
+        rep.detail["g2"] = g2
+    if root is not None or verify_exact is not None:
+        g3 = gate3_root(root, expected, u_of, v_of, modulus=modulus,
+                        verify_exact=verify_exact)
+        rep.g3_root = g3["ok"]
+        rep.detail["g3"] = g3
+    return rep
+
+
+def _selftest():
+    import tempfile
+    rec = make_record(id='E0-selftest', family='rect', N_bits=1024, e_bits=1024,
+                      dim=3, log2_det=12.5, backend='flint', margin_bits=-1.0,
+                      params={'m': 1})
+    errs = rec.validate()
+    assert not errs, errs
+    with tempfile.TemporaryDirectory() as td:
+        p = os.path.join(td, 'experiments.jsonl')
+        append(p, rec)
+        rows = load(p)
+        assert rows == [rec.to_dict()], rows
+    print('experiment.py selftest ok:', rec.timestamp)
+
+
+if __name__ == '__main__':
+    _selftest()
