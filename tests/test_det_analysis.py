@@ -285,7 +285,7 @@ class TestNonTriangularIsReported(unittest.TestCase):
         inst = toy_instance()
         analytic, numeric, diff = det.compare_det(inst, crossed_family(4))
         self.assertTrue(math.isnan(analytic))
-        self.assertTrue(math.isnan(numeric))
+        self.assertTrue(math.isfinite(numeric))   # the matrix is a real determinant
         self.assertIsNone(diff)            # nan must not leak out as a number
         self.assertFalse(det.gate_g1(inst, crossed_family(4)))
         rep = det.g1_report(inst, crossed_family(4))
