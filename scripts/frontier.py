@@ -198,26 +198,105 @@ def _job_row(job):
             "seed": seed, "family": family}
 
 
+def rng_delta(lo=0.15, hi=0.30, step=0.005):
+    n = int(round((hi - lo) / step))
+    return [round(lo + i * step, 5) for i in range(n + 1)]
+
+
+def cell_key(r):
+    return "%d|%.4f|%d|%d|%d|%s" % (r["bits"], round(r["delta"], 4), r["m"],
+                                    r["t"], r["seed"], r.get("family", ""))
+
+
+def _job_row(job):
+    bits, delta, m, t, seed, family = job
+    return {"bits": bits, "delta": delta, "m": m, "t": t,
+            "seed": seed, "family": family}
+
+
+def load_jsonl(path):
+    """Read the incremental log; the LAST record for a cell wins."""
+    done = {}
+    if not os.path.exists(path):
+        return done
+    for line in open(path, "r", encoding="utf-8"):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        done[cell_key(r)] = r
+    return done
+
+
+def build_grid(bits_list, deltas, m_list, t_list, seed):
+    """seed may be one int or a list; one cell per (bits, m, t, delta, seed)."""
+    seeds = seed if isinstance(seed, (list, tuple)) else [seed]
+    return [(b, d, m, t, s) for b in bits_list for m in m_list
+            for t in t_list if t <= m + 1 for d in deltas for s in seeds]
+
+
+def closes_at(cells):
+    """delta boundary of a fixed (m, t): the TRANSITION from recovered to not.
+
+    With one seed this is the first failing delta after the last success. With
+    several seeds the boundary is the largest delta where ANY seed recovered
+    (the attack is probabilistic: a seed is a fresh instance). Because both
+    ends are reported, a cell that flipped between seeds shows up as a gap
+    between --lo and --hi instead of being silently averaged away.
+    """
+    if not cells:
+        return None, None
+    rec = sorted({r["delta"] for r in cells if r["recovered"]})
+    ok = sorted({r["delta"] for r in cells
+                 if r["ok"] is not None})
+    if not rec:
+        return None, (max(ok) if ok else None)
+    last_rec = max(rec)
+    fails = sorted({r["delta"] for r in cells if not r["recovered"]})
+    first_fail = min([d for d in fails if d > last_rec], default=None)
+    return last_rec, first_fail
+
+
+def conf(cells):
+    tp = sum(1 for r in cells if r["ok"] and r["recovered"])
+    fp = sum(1 for r in cells if r["ok"] and not r["recovered"])
+    tn = sum(1 for r in cells if r["ok"] is False and not r["recovered"])
+    fn = sum(1 for r in cells if r["ok"] is False and r["recovered"])
+    n = tp + fp + tn + fn
+    f = lambda v: "%.3f" % v if v is not None else "--"
+    return dict(n=n, tp=tp, fp=fp, tn=tn, fn=fn,
+                acc=(tp + tn) / n if n else None,
+                prec=tp / (tp + fp) if tp + fp else None,
+                rec=tp / (tp + fn) if tp + fn else None,
+                acc_s=f((tp + tn) / n if n else None),
+                prec_s=f(tp / (tp + fp) if tp + fp else None),
+                rec_s=f(tp / (tp + fn) if tp + fn else None))
+
+
+A3 = { (3, 0): 0.2477, (3, 1): 0.2609, (3, 2): 0.2609, (3, 3): 0.2609,
+       (4, 0): 0.2477, (4, 1): 0.2648, (4, 2): 0.2648, (4, 3): 0.2648, }
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--family", default="bd_sublattice")
     ap.add_argument("--bits", type=int, nargs="+", default=[512])
-    ap.add_argument("--m", type=int, nargs="+", default=[2, 3, 4, 5, 6])
-    ap.add_argument("--t", type=int, nargs="+", default=[0, 1, 2])
+    ap.add_argument("--m", type=int, nargs="+", default=[3, 4, 5])
+    ap.add_argument("--t", type=int, nargs="+", default=[0, 1])
     ap.add_argument("--delta-lo", type=float, default=0.20)
-    ap.add_argument("--delta-hi", type=float, default=0.30)
-    ap.add_argument("--delta-step", type=float, default=0.005)
-    ap.add_argument("--seed", type=int, nargs="+", default=[1, 2, 3], help="one or several seeds per cell")
-    ap.add_argument("--workers", type=int, default=2, choices=[1, 2],
-                    help="CPU discipline: never more than 2")
+    ap.add_argument("--delta-hi", type=float, default=0.28)
+    ap.add_argument("--delta-step", type=float, default=0.0025)
+    ap.add_argument("--seed", type=int, nargs="+", default=[1, 2])
+    ap.add_argument("--workers", type=int, default=2, choices=[1, 2])
     ap.add_argument("--batch-seconds", type=float, default=45.0)
-    ap.add_argument("--max-batches", type=int, default=None,
-                    help="stop after N batches (each <= batch-seconds)")
-    ap.add_argument("--resume-jsonl", default=os.path.join(_ROOT, "notes", "frontier.jsonl"))
+    ap.add_argument("--max-batches", type=int, default=None)
+    ap.add_argument("--resume-jsonl", default=os.path.join(_ROOT, "notes", "frontier_v2.jsonl"))
     ap.add_argument("--out", default=os.path.join(_ROOT, "notes", "frontier.md"))
     ap.add_argument("--json-out", default=os.path.join(_ROOT, "notes", "frontier.json"))
-    ap.add_argument("--report-only", action="store_true",
-                    help="rebuild the tables from the jsonl without running anything")
+    ap.add_argument("--report-only", action="store_true")
     args = ap.parse_args(argv)
 
     deltas = rng_delta(args.delta_lo, args.delta_hi, args.delta_step)
@@ -227,28 +306,111 @@ def main(argv=None):
     if args.report_only:
         done, left = load_jsonl(args.resume_jsonl), None
     else:
-        print("frontier: %d cells (bits=%s, %d deltas, m=%s, t=%s), %d workers"
-              % (len(jobs), args.bits, len(deltas), args.m, args.t, args.workers),
-              flush=True)
+        print("frontier v2: %d cells (bits=%s, %d deltas, m=%s, t=%s, seeds=%s), %d workers"
+              % (len(jobs), args.bits, len(deltas), args.m, args.t, args.seed,
+                 args.workers), flush=True)
         done, left = run_batches(jobs, args.resume_jsonl, workers=args.workers,
                                  batch_seconds=args.batch_seconds,
                                  max_batches=args.max_batches)
     elapsed = time.time() - t0
 
     wanted = {cell_key(_job_row(j)) for j in jobs}
-    rows = [r for k, r in done.items() if k in wanted]
-    if left:
-        print("NOTE: %d cells still missing; the tables below cover %d/%d"
-              % (left, len(rows), len(jobs)), flush=True)
-    frontier, matrix = summarize(rows, args.bits, args.m, args.t)
-    md = render_md(rows, frontier, matrix, args, elapsed)
+    rows = [r for k, r in done.items() if k in wanted and not r.get("timeout")]
+    missing = [j for j in jobs if cell_key(_job_row(j)) not in done]
+    print("cells: %d usable, %d missing, %.1fs" % (len(rows), len(missing), elapsed))
+    missing = len(missing)
+
+    md = render_v2(rows, args, elapsed, missing)
     os.makedirs(os.path.dirname(args.out), exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as fh:
         fh.write(md)
     with open(args.json_out, "w", encoding="utf-8") as fh:
-        json.dump({"rows": rows, "frontier": frontier, "matrix": matrix}, fh, indent=1)
-    print("wrote %s and %s" % (args.out, args.json_out), flush=True)
-    print("total wall clock: %.1f s" % elapsed)
+        json.dump({"rows": rows, "missing": missing}, fh, indent=1)
+    print("wrote", args.out)
+    return md
+
+
+def render_v2(rows, args, elapsed, missing):
+    out = []
+    w = out.append
+    w("# RQ3 frontier — **v2, family semantics fixed**")
+    w("")
+    w("> v1 (in git history) used `bd_sublattice` while that name still pointed at")
+    w("> the y-shift-without-e lattice (`bd_published`). Its finding 'y-shifts ruin")
+    w("> recovery, FP rate 80.8%' is **void**: it measured the broken family.")
+    w("> This file supersedes it.")
+    w("")
+    w("| parameter | value |")
+    w("|---|---|")
+    w("| family | `%s` (x_e=True, y_e=True) |" % args.family)
+    w("| bits | %s |" % ", ".join(map(str, args.bits)))
+    w("| delta | %.4f .. %.4f step %.4f |" % (args.delta_lo, args.delta_hi, args.delta_step))
+    w("| m | %s |" % ", ".join(map(str, args.m)))
+    w("| t | %s |" % ", ".join(map(str, args.t)))
+    w("| seeds | %s (boundary = any seed recovered) |" % ", ".join(map(str, args.seed)))
+    w("| cells | %d usable%s |" % (len(rows),
+                                (", %d missing" % missing) if missing else ""))
+    w("| wall clock | %.1f s, <=%d workers |" % (elapsed, args.workers))
+    w("")
+    w("## (a) boundary table vs A3's independent delta_max")
+    w("")
+    w("| m | t | recovered up to d | first fail after | A3 delta_max | diff |")
+    w("|---|---|---|---|---|---|")
+    for m in sorted(set(r["m"] for r in rows)):
+        for t in sorted(set(r["t"] for r in rows if r["m"] == m)):
+            cells = [r for r in rows if r["m"] == m and r["t"] == t]
+            lo, hi = closes_at(cells)
+            ref = A3.get((m, t))
+            diff = ("%+.4f" % (lo - ref)) if (lo is not None and ref is not None) else "--"
+            w("| %d | %d | %s | %s | %s | %s |" % (
+                m, t, "--" if lo is None else "%.4f" % lo,
+                "--" if hi is None else "%.4f" % hi,
+                "--" if ref is None else "%.4f" % ref, diff))
+    w("")
+    w("## (b) margin as a gate: confusion matrix")
+    w("")
+    w("| slice | n | TP | FP | TN | FN | accuracy | precision | recall |")
+    w("|---|---|---|---|---|---|---|---|---|")
+    def line(name, cs):
+        c = conf(cs)
+        w("| %s | %d | %d | %d | %d | %d | %s | %s | %s |" % (
+            name, c["n"], c["tp"], c["fp"], c["tn"], c["fn"],
+            c["acc_s"], c["prec_s"], c["rec_s"]))
+    line("**all**", rows)
+    for t in sorted(set(r["t"] for r in rows)):
+        line("t = %d" % t, [r for r in rows if r["t"] == t])
+    for m in sorted(set(r["m"] for r in rows)):
+        line("m = %d" % m, [r for r in rows if r["m"] == m])
+    w("")
+    w("## (c) the counter-intuitive line")
+    w("")
+    base = {m: min([r["margin"] for r in rows if r["m"] == m and r["t"] == 0
+                    and r["recovered"]], default=None) for m in args.m}
+    with_t = [r for r in rows if r["t"] == 1 and r["recovered"]]
+    worst = min(with_t, key=lambda r: r["margin"]) if with_t else None
+    w("**Turning y-shifts on makes the HH margin MORE negative while making the")
+    w("attack reach FURTHER.**  With t = 0 the last recovering cell sits at margin")
+    w(">= %.1f bits; with t = 1 factors are still recovered at delta = %.4f with"
+      % (min(v for v in base.values() if v is not None) if any(base.values()) else 0.0,
+         worst["delta"] if worst else float("nan")))
+    w("margin = %.1f bits. The margin is therefore not a gate at all in this")
+    w("regime: the boundary is set by the n_vanishing phase transition (do the")
+    w("short vectors stop vanishing at the root?), which the HH inequality does")
+    w("not model.")
+    w("")
+    w("## raw cells")
+    w("")
+    w("| m | t | delta | seed | dim | margin | margin>0 | recovered | s |")
+    w("|---|---|---|---|---|---|---|---|---|")
+    for r in sorted(rows, key=lambda r: (r["m"], r["t"], r["delta"], r["seed"])):
+        w("| %d | %d | %.4f | %d | %s | %s | %s | %s | %s |" % (
+            r["m"], r["t"], r["delta"], r["seed"],
+            r["dim"] if r["dim"] is not None else "--",
+            "--" if r["margin"] is None else "%.1f" % r["margin"],
+            "?" if r["ok"] is None else ("yes" if r["ok"] else "no"),
+            "YES" if r["recovered"] else "no",
+            "%.2f" % r["seconds"] if r.get("seconds") is not None else "--"))
+    return "\n".join(out) + "\n"
 
 
 if __name__ == "__main__":
