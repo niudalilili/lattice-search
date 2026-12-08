@@ -270,7 +270,7 @@
 | **E5** | Ryan 2024 玩具实例 | ❌ 未做 | 无实现、无数据、无测试 | 见 §9 |
 | **E6** | 搜索器一致性 | 🟡 部分 | `search_bd` / `delta_max` / `dimension_sweep` 已接 `bd_det`；HM 侧无对象 | — |
 | **E7** | 最优性边界反例搜索 | ✅ 完成（否定形式） | 五条负结果 + 极小方基论证 | `docs/技术报告-2026-12-08.md` §4；`notes/why-not-0292.md` |
-| **E8** | 信息–δ 相图 | 🟡 部分 | 解析相图 21 点（A/B/C × t=0..512）+ 实测探针 34 个唯一点；**(0,8) 序列存在 `root_inside=false` 却 `recovered=true` 的矛盾，未解释** | `experiments.jsonl` → `E8-*-t*`（21 条）、`E8M-A-*`（3 条）；`e8_probe.jsonl` |
+| **E8** | 信息–δ 相图 | 🟡 部分 | 解析相图 21 点（A/B/C × t=0..512）+ 实测探针 34 个唯一点；**(0,8) 序列存在 `root_inside=false` 却 `recovered=true` 的矛盾，未解释** | `experiments.jsonl` → `E8-*-t*`（21 条）、`E8M-A-*`（3 条）；`e8_probe.jsonl`、`e8_b.jsonl`（t=1 扫描，δ=0.2..0.268，0.266 起失败） |
 | **ILP** | 选移位 0-1 规划 | ❌ 未做 | `optimize.py` 无 ILP 模型 | 见 §11 |
 
 **完成度统计**：8 项实验中 ✅ 完成 3（E1/E2/E7），🟡 部分 2（E3/E6/E8 计 3 项），⚠️ 负结果 1（E4），❌ 未做 2（E5/ILP）。
