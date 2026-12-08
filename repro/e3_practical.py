@@ -211,6 +211,27 @@ def _public(res):
 # sweep + records
 # --------------------------------------------------------------------------- #
 
+#: Which family carries e^(m-k) on its y-shift rows; the §5 schema requires this
+#: for t >= 1 (it is the only field separating bd_sublattice from bd_published).
+#: e3's to_record originally omitted it, so every append raised SchemaError and the
+#: except below swallowed it: the sweep reported 'no records appended' with no
+#: reason. That is the silent-skip failure class again -- keep this field.
+Y_E_BY_FAMILY = {
+    'bd_sublattice': True,
+    'bd_canonical': True,
+    'bd_briefed': True,
+    'bd_dual': True,
+    'bd_published': False,
+    'bd_plain': False,
+}
+
+
+def _record_params(res):
+    params = {'m': res['m'], 't': res['t'], 'delta': res['delta']}
+    params['y_e'] = Y_E_BY_FAMILY.get(res['family']) if res['t'] else None
+    return params
+
+
 def to_record(res):
     """Map a run onto the §5 ExperimentRecord contract."""
     inst = res["_instance"]
@@ -226,7 +247,7 @@ def to_record(res):
         log2_det=None,
         backend=backends.available_backends()[0],
         margin_bits=None if margin is None else float(margin),
-        params={"m": res["m"], "t": res["t"], "delta": res["delta"]},
+        params=_record_params(res),
         reduce_seconds=res["reduce_seconds"],
         roots_found=1 if res["recovered"] else 0,
         factor_recovered=bool(res["recovered"]),
