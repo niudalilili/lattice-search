@@ -37,7 +37,7 @@ renormalisation anywhere. That property is what the tests check.
 import math
 
 from . import lattice as _lattice
-from .model import build_matrix as _build_matrix
+from .model import Shift, build_matrix as _build_matrix
 
 __all__ = [
     "NON_TRIANGULAR",
@@ -349,7 +349,7 @@ def _history_diagnostic(shifts, order=None):
     return None
 
 
-def triangular_structure(shifts, order=None):
+def triangular_structure(shifts, order=None, _allow_flip=True):
     """[(row_index, pivot_monomial)] if triangular under *order*, else None.
 
     row_index indexes `shifts` (the same row order build_matrix uses); the list is
@@ -399,10 +399,45 @@ def triangular_structure(shifts, order=None):
         for c in order_cols:
             row.append(rows[r][c])
         dense.append(row)
+    # Fast, unambiguous path: the pivot of a row is its first nonzero column,
+    # and the table is (lower) triangular iff the pivots are distinct and no row
+    # has an entry left of its own pivot. This is the definition; the elimination
+    # walk below only has to cover the exotic orders that this misses.
+    piv = []
+    for r in range(n):
+        first = None
+        for c in range(width):
+            if dense[r][c]:
+                first = c
+                break
+        piv.append(first)
+    if all(p is not None for p in piv) and len(set(piv)) == n:
+        lower = True
+        for r in range(n):
+            for c in range(piv[r]):
+                if dense[r][c]:
+                    lower = False
+                    break
+            if not lower:
+                break
+        if lower:
+            return [(r, keyed[piv[r]]) for r in range(n)]
+
     lead, zero_rows = _lead_columns(dense, monos, order_cols)
     status, claimed, rank, used = _walk_columns(dense, lead, _row_flags(dense), width, n)
     ok = (zero_rows == 0) and (status == "ok")
     if not ok:
+        # Reversing the row order turns a lower-triangular table into an
+        # upper-triangular one; both have a diagonal-product determinant, so a
+        # family listed bottom-up must not be rejected. Retry once, then map the
+        # pivots back to the caller's row indices.
+        if _allow_flip and len(shifts) > 1:
+            back = triangular_structure(list(reversed(shifts)), order,
+                                        _allow_flip=False)
+            if back is not None:
+                n_rev = len(shifts)
+                flipped = [(n_rev - 1 - r, m) for r, m in back]
+                return sorted(flipped, key=lambda pair: pair[0])
         return None
     out = []
     for r in range(n):

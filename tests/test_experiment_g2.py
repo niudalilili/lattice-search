@@ -190,5 +190,82 @@ class TestFactorReceipt(unittest.TestCase):
         self.assertTrue(any("p_bits" in e for e in ex.validate(d)))
 
 
+
+
+class TestDedupe(unittest.TestCase):
+    """Analysis-side merge: the store stays append-only, the view gets clean."""
+
+    def rec(self, id_, ts, m=2, t=1, delta=0.25, N_bits=256, notes=""):
+        return ex.make_record(id=id_, family="bd_sublattice", N_bits=N_bits,
+                              e_bits=N_bits, params={"m": m, "t": t, "delta": delta},
+                              dim=9, log2_det=None, backend="flint",
+                              margin_bits=1.0, roots_found=0,
+                              factor_recovered=False, notes=notes, timestamp=ts)
+
+    def test_same_experiment_keeps_newest(self):
+        rows = [self.rec("a", "2026-12-07T10:00:00+08:00"),
+                self.rec("b", "2026-12-08T10:00:00+08:00"),
+                self.rec("c", "2026-12-06T10:00:00+08:00")]
+        out = ex.dedupe(rows)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["id"], "b")
+        self.assertIn("merged_from=", out[0]["notes"])
+        self.assertIn("a", out[0]["notes"])
+        self.assertIn("c", out[0]["notes"])
+
+    def test_different_params_are_all_kept(self):
+        rows = [self.rec("a", "2026-12-07T10:00:00+08:00", m=2),
+                self.rec("b", "2026-12-07T10:00:00+08:00", m=3)]
+        self.assertEqual(len(ex.dedupe(rows)), 2)
+
+    def test_different_instance_size_is_a_different_experiment(self):
+        rows = [self.rec("a", "2026-12-07T10:00:00+08:00", N_bits=256),
+                self.rec("b", "2026-12-07T10:00:00+08:00", N_bits=512)]
+        self.assertEqual(len(ex.dedupe(rows)), 2)
+
+    def test_existing_notes_are_preserved(self):
+        rows = [self.rec("a", "2026-12-07T10:00:00+08:00", notes="orig"),
+                self.rec("b", "2026-12-08T10:00:00+08:00", notes="newer")]
+        note = ex.dedupe(rows)[0]["notes"]
+        self.assertTrue(note.startswith("newer"))
+        self.assertIn("merged_from=", note)
+
+    def test_input_is_not_mutated(self):
+        rows = [self.rec("a", "2026-12-07T10:00:00+08:00", notes=""),
+                self.rec("b", "2026-12-08T10:00:00+08:00", notes="")]
+        before = [r.to_dict() for r in rows]
+        ex.dedupe(rows)
+        self.assertEqual([r.to_dict() for r in rows], before)
+
+    def test_single_record_passes_through_untouched(self):
+        rows = [self.rec("only", "2026-12-07T10:00:00+08:00", notes="x")]
+        out = ex.dedupe(rows)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["notes"], "x")
+
+    def test_real_store_dedupes_and_every_row_stays_accounted_for(self):
+        """On notes/experiments.jsonl: no row disappears from the lineage."""
+        import os
+        path = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), "notes", "experiments.jsonl")
+        if not os.path.exists(path):
+            self.skipTest("no store yet")
+        rows = ex.load(path)
+        ded = ex.dedupe(rows)
+        self.assertLessEqual(len(ded), len(rows))
+        seen = set()
+        for r in ded:
+            note = r.get("notes") or ""
+            if "merged_from=" in note:
+                import ast
+                ids = ast.literal_eval(note.split("merged_from=")[-1].strip())
+                seen.update(ids)
+        # Group keys are (family, params, N_bits, delta): a real store may
+        # legitimately hold several rows that collapse to one. Two things must
+        # still hold -- nothing vanishes, and ids differing in a key stay apart.
+        kept = {r["id"] for r in ded if "merged_from=" not in (r.get("notes") or "")}
+        self.assertTrue((kept | seen).issubset({r["id"] for r in rows}))
+
+
 if __name__ == "__main__":
     unittest.main()

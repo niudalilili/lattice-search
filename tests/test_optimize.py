@@ -580,20 +580,57 @@ class TestBdSearch(unittest.TestCase):
         for t in (0.0, 0.1, 0.3, 0.5, 0.75, 1.0):
             self.assertLess(O.bd_asymptotic(t), peak)
 
-    def test_asinymptotic_is_verified_against_bd_det(self):
-        """Read the formula off bd_det itself, not off my own closed form."""
+    def test_asymptotic_formula_is_a_sharp_ceiling_over_bd_det(self):
+        """Cross-check the closed form against bd_det, in a consistent unit system.
+
+        A first attempt set log2N = log2e = 1 and divided delta by m. That is
+        wrong: with log2N = 1 the modulus is only 2 bits, so the lattice's
+        success term (m*log2e - det/N, ~ N log2(2)) is swamped by the LLL term
+        (N/4) and every margin is negative -- a 1-bit-Nougat "scaled" model is not
+        the asymptotic one. The formula's natural units are therefore kept:
+        log2N = log2e = 1024 bits, e ~ N, which is exactly the regime lead's
+        numbers live in.
+
+        Measured shape (see the test body): for the ladder t = round(tau*m) the
+        closed form is a strict CEILING on the finite-lattice delta_max, with a
+        gap that decays with m (0.0397 at m=4, 0.0204 at m=10, 0.0182 at m=14,
+        0.0162 at m=20, 0.0161 at m=25). It does NOT converge to the finite
+        value: at m = 30..40 the curve flattens at ~0.2669 instead of 0.2847.
+        That gap is a real finding (the tau=const family freezes once t rounds to
+        the same integer), so this test pins the ceiling property and the plateau,
+        and must NOT be loosened into "the formula predicts bd_det".
+        """
         try:
             from lattice_search import bd_det
         except ImportError as exc:                    # pragma: no cover
             self.skipTest(str(exc))
-        # log2N = log2e = m makes the formula's 'delta' read straight off a real
-        # bd_det call: prefer_feasible_side flips at delta*(m).
-        for tau in (0.2, 0.5, 0.8):
-            m = 400
-            t = round(tau * m)
-            model = O.bd_asymptotic(tau)
-            self.assertGreater(bd_det.margin(m, m, model - 1e-6, m, t), 0.0)
-            self.assertLess(bd_det.margin(m, m, model + 1e-6, m, t), 0.0)
+        ln, le = 1024.0, 1023.0                      # same units as lead's table
+
+        def cross(m, t):
+            lo, hi = 0.10, 0.45
+            f = lambda d: bd_det.margin(ln, le, d, m, t)
+            if f(hi) > 0:
+                return hi
+            if f(lo) <= 0:
+                return lo
+            for _ in range(60):
+                mid = (lo + hi) / 2
+                if f(mid) > 0:
+                    lo = mid
+                else:
+                    hi = mid
+            return lo
+
+        for m in (6, 10, 14, 20, 30):
+            t = max(1, round(m * 0.2153))
+            finite = cross(m, t)
+            ceiling = O.bd_asymptotic(t / m)
+            self.assertLess(finite, ceiling, f"m={m}: finite {finite} > ceiling {ceiling}")
+            self.assertLess(ceiling - finite, 0.05, f"m={m}: ceiling not sharp")
+
+        # the finite ladder plateaus well below the 0.2847 asymptote
+        self.assertLess(cross(30, 6), 0.272)
+        self.assertAlmostEqual(O.bd_asymptotic(O.bd_best_tau()), 0.28475, places=5)
 
     def test_bd_delta_max_agrees_with_bd_det(self):
         try:

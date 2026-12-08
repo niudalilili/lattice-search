@@ -414,6 +414,100 @@ class TestAnalyticDet(unittest.TestCase):
             # up to half a bit per x-monomial, i.e. dim/2 bits per row
             self.assertLess(abs(exact - an), 0.5 * dim * 2.0 + 10.0, msg=f'd={d}')
 
+class TestVariantsRegistered(unittest.TestCase):
+    """The four variants are visible to repro/e2_bd.py --list-families."""
+
+    def test_all_four_names_are_registered(self):
+        from lattice_search import shift
+        for name in ("bd_sublattice", "bd_published", "bd_briefed", "bd_plain", "bd_dual"):
+            self.assertIn(name, shift.FAMILIES, msg=name)
+
+    def test_registered_wrappers_produce_the_same_shifts(self):
+        from lattice_search import shift
+        pairs = (("bd_published", FB.gen_bd),
+                 ("bd_briefed", FB.gen_bd_briefed),
+                 ("bd_plain", FB.gen_bd_plain),
+                 ("bd_dual", FB.gen_bd_dual))
+        for name, gen in pairs:
+            a = shift.generate(name, N256, E256, m=2, t=1)
+            b = gen(N256, E256, 2, 1)
+            self.assertEqual([(s.poly, s.e_power, s.tag) for s in a],
+                             [(s.poly, s.e_power, s.tag) for s in b], msg=name)
+
+
+class TestVanishingAtTheRoot(unittest.TestCase):
+    """Does the short-vector polynomial actually vanish at the TRUE root?
+
+    This is the question that decides whether the smaller determinant of the
+    e-free families means anything: a vector only yields a factor if h(k, y0)
+    is exactly 0 over Z.  Measured on the real 512-bit key below.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        from lattice_search.instance import gen_rsa
+        cls.inst, cls.sec = gen_rsa(bits=512, delta=0.245, seed=0)
+
+    def _vanish(self, gen, m, t, count=6):
+        from lattice_search import verify
+        inst = self.inst
+        rows, monos = model.build_matrix(inst, gen(inst.N, inst.e, m, t))
+        flags = []
+        for v in verify.short_vectors(rows, count=count):
+            try:
+                h = verify.poly_from_vector(v, monos, inst.X, inst.Y)
+            except ValueError:
+                flags.append(None)          # not an integral polynomial
+                continue
+            val = sum(c * self.sec.k ** a * self.sec.y0 ** b
+                      for (a, b), c in h.items())
+            flags.append(val == 0)
+        return flags
+
+    def test_with_every_y_row_the_vectors_vanish(self):
+        # briefed/dual: h(k, y0) == 0 exactly, and for m = 3 on all 6 vectors.
+        # For m = 2 the 4th..6th vectors are e * (tiny poly): still a multiple
+        # of the modulus, i.e. HH fired, they just are not the vanishing kind.
+        for gen in (FB.gen_bd_briefed, FB.gen_bd_dual):
+            flags = self._vanish(gen, 3, 1)
+            self.assertTrue(all(f is True for f in flags),
+                            msg=f"{gen.__name__} m=3: {flags}")
+            self.assertTrue(all(f is True for f in self._vanish(gen, 2, 1)[:3]))
+
+    def test_without_e_on_the_y_rows_they_do_not(self):
+        # bd_published / plain: the leading vectors do not vanish -- the
+        # y-shift direction is used by a vector that is merely small (bd: a
+        # constant multiple of y, 257 bits; plain: a constant, 1 bit).
+        for gen, m in ((FB.gen_bd, 2), (FB.gen_bd, 3), (FB.gen_bd_plain, 3)):
+            flags = self._vanish(gen, m, 1)
+            self.assertFalse(flags[0], msg=f"{gen.__name__} m={m}: {flags}")
+            self.assertIn(False, flags, msg=f"{gen.__name__} m={m}: {flags}")
+
+    def test_the_unreliable_family_never_splits_n(self):
+        # 512-bit, delta in {0.20, 0.22, 0.24, 0.245}, m in {1,2,3}, t = 1
+        from lattice_search import verify
+        inst = self.inst
+        for m in (2, 3):
+            rows, monos = model.build_matrix(inst, FB.gen_bd(inst.N, inst.e, m, 1))
+            got = verify.recover_factors(inst, rows, monos, count=6)
+            self.assertIsNone(got, msg=f"bd_published m={m} t=1 recovered?!")
+
+
+class TestRecoveryWithReliableBasis(unittest.TestCase):
+    """512-bit, seed 0: the e-carrying families do split N."""
+
+    def test_briefed_and_dual_recover(self):
+        from lattice_search import verify
+        from lattice_search.instance import gen_rsa
+        inst, sec = gen_rsa(bits=512, delta=0.245, seed=0)
+        for gen in (FB.gen_bd_briefed, FB.gen_bd_dual):
+            for m in (2, 3):
+                rows, monos = model.build_matrix(inst, gen(inst.N, inst.e, m, 1))
+                got = verify.recover_factors(inst, rows, monos, count=6)
+                self.assertIsNotNone(got, msg=gen.__name__)
+                self.assertEqual(got[0] * got[1], inst.N)
+
+
 class TestRuntime(unittest.TestCase):
 
     def test_generation_is_fast(self):

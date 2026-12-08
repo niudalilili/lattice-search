@@ -606,6 +606,35 @@ class TestHighMPowerRecovery(unittest.TestCase):
         self.assertEqual(seen[4], seen[5],
                          msg="alpha, beta must be identical across m")
 
+    def test_m4_recovers_past_margin_zero(self):
+        """m=4 at delta=0.245: margin is NEGATIVE (-2.36 bits) yet it recovers.
+
+        This pins the practical boundary measured on 512-bit instances: the
+        HH margin being positive is NOT what makes recovery work, so a
+        regression that only checks margin>0 would silently miss a break.
+        """
+        inst, secret, rows, monos = self._run(4, bits=512, delta=0.245)
+        from lattice_search import bound, experiment
+        ld = experiment.manual_log2_abs_det(rows, monos)
+        margin = bound.SuccessCondition(len(rows), ld, inst.log2_e, 4).margin
+        self.assertLess(margin, 0, msg="fixture: margin must be negative here")
+        got = verify.recover_factors(inst, rows, monos, count=8)
+        self.assertIsNotNone(got, msg="m=4 at delta=0.245 must still recover")
+        self.assertEqual({got[0], got[1]}, {secret.p, secret.q})
+
+    def test_m5_recovers_past_margin_zero(self):
+        """m=5 at delta=0.245: margin -3.33 bits, still recovers."""
+        inst, secret, rows, monos = self._run(5, bits=512, delta=0.245)
+        got = verify.recover_factors(inst, rows, monos, count=8)
+        self.assertIsNotNone(got, msg="m=5 at delta=0.245 must still recover")
+        self.assertEqual({got[0], got[1]}, {secret.p, secret.q})
+
+    def test_m4_fails_above_the_boundary(self):
+        """delta=0.250 is beyond the measured boundary -> must NOT invent a factor."""
+        inst, secret, rows, monos = self._run(4, bits=512, delta=0.250)
+        got = verify.recover_factors(inst, rows, monos, count=8)
+        self.assertIsNone(got, msg="no factor may be reported past the boundary")
+
     def test_iroot_exact(self):
         self.assertEqual(verify.iroot_exact(8, 3), 2)
         self.assertEqual(verify.iroot_exact(9, 2), 3)

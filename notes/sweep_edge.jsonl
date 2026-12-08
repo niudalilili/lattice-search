@@ -1,0 +1,8 @@
+{"m": 4, "delta": 0.246, "margin": -2.36, "n_van": 8, "n_polys": 8, "recovered": true}
+{"m": 4, "delta": 0.247, "margin": -3.89, "n_van": 8, "n_polys": 8, "recovered": true}
+{"m": 4, "delta": 0.248, "margin": -3.89, "n_van": 8, "n_polys": 8, "recovered": true}
+{"m": 4, "delta": 0.249, "margin": -8.05, "n_van": 5, "n_polys": 8, "recovered": false}
+{"m": 5, "delta": 0.246, "margin": -3.33, "n_van": 8, "n_polys": 8, "recovered": true}
+{"m": 5, "delta": 0.247, "margin": -5.24, "n_van": 8, "n_polys": 8, "recovered": true}
+{"m": 5, "delta": 0.248, "margin": -5.24, "n_van": 8, "n_polys": 8, "recovered": true}
+{"m": 5, "delta": 0.249, "margin": -10.45, "n_van": 5, "n_polys": 8, "recovered": false}

@@ -695,7 +695,12 @@ def iroot_exact(z, k):
     lo, hi = 1, 1
     while hi ** k < z:
         hi *= 2
-    # Invariant: lo <= r < hi, where r is the integer k-th root floor.
+    # The doubling loop stops at the first hi with hi**k >= z, so an exact root
+    # can land ON hi -- the usual invariant lo <= r < hi is violated there
+    # (iroot_exact(8, 3) used to return None). Handle it before bisecting.
+    if hi ** k == z:
+        return hi
+    # Invariant from here on: lo <= r < hi.
     while hi - lo > 1:
         mid = (lo + hi) // 2
         if mid ** k <= z:

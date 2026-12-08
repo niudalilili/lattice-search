@@ -176,7 +176,11 @@ class TestE0Equivalence(unittest.TestCase):
         return None
 
     def test_240_cases_match_sympy(self):
-        t0 = time.perf_counter()
+        # CPU time, not wall clock: E0 is a pure-CPU differential test, and on a
+        # shared machine the wall clock is stretched by concurrent agent runs
+        # (observed: 40 s wall vs 8.5-11.4 s in isolation for the same work).
+        # A wall-clock guard would fail for load, not for a regression.
+        t0 = time.process_time()
         failures = []
         cases = 0
         degree_ok = True
@@ -199,7 +203,7 @@ class TestE0Equivalence(unittest.TestCase):
             if prod and (poly.degree(prod)[0] > da[0] + db[0]
                          or poly.degree(prod)[1] > da[1] + db[1]):
                 degree_ok = False
-        elapsed = time.perf_counter() - t0
+        elapsed = time.process_time() - t0
         if failures:
             opname, a, b, s, pair, msg = failures[0]
             minimal = self._minimise(opname, a, b, s, pair)
@@ -216,9 +220,11 @@ class TestE0Equivalence(unittest.TestCase):
                 "  (seed {}; ops mul/pow2/pow3/add_scaled/mul_mono)".format(SEED),
             ]))
         self.assertGreaterEqual(cases, 200, "E0 needs >= 200 random cases")
-        self.assertLess(elapsed, 30.0, "E0 must finish in under 30 s")
+        self.assertLess(elapsed, 30.0,
+                        "E0 must use under 30 s of CPU time (wall clock on a "
+                        "shared machine is stretched by concurrent agents)")
         self.assertTrue(degree_ok, "deg(product) exceeds deg(a)+deg(b)")
-        print("\n  E0: {} cases x 5 ops, max |coeff| {} bits, {:.2f} s".format(
+        print("\n  E0: {} cases x 5 ops, max |coeff| {} bits, {:.2f} s CPU".format(
               cases, self.max_coeff_bits, elapsed))
 
     # -- shrinking: report the smallest operand set that still disagrees ----

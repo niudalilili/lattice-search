@@ -38,6 +38,10 @@ __all__ = [
     "make_record", "load_observations",
     "det_tag", "manual_log2_abs_det", "gram_log2_abs_det", "gates", "gate3_root",
     "GateReport", "ExperimentError", "SchemaError",
+    "dedupe", "dedupe_file", "DEDUPE_KEYS",
+    "converges", "gate2", "gate2_asymptotic", "asymptotic_observations",
+    "cluster_observations", "slope", "trend", "evidence_caveat",
+    "EVIDENCE_CAVEAT", "POPULATION_DIM",
 ]
 
 
@@ -1122,3 +1126,91 @@ def trend(observations, *, min_points=3) -> dict:
                          res["direction"],
                          "n/a" if raw_r is None else "{:.3f}".format(raw_r), len(cl)))
     return res
+
+
+# --------------------------------------------------------------------------- #
+# Analysis side: dedupe without touching the append-only store
+# --------------------------------------------------------------------------- #
+
+#: Fields that identify "the same experiment". Two rows agreeing on all of them
+#: are one experiment run twice (re-recorded, re-benchmarked, or a duplicate id
+#: forced through allow_duplicate_id=True); rows differing in ANY of them are
+#: different experiments and are both kept.
+DEDUPE_KEYS = ("family", "params", "N_bits", "delta")
+
+
+def dedupe(records, *, key=DEDUPE_KEYS, merged_marker="merged_from") -> list:
+    """Collapse re-runs of the same experiment; the store itself is never touched.
+
+    The jsonl is append-only on purpose (a claim that was once written stays
+    visible even after it is superseded), so analysis needs its own view: group
+    by (family, params, instance.N_bits, delta), keep the row with the newest
+    `timestamp`, and record every superseded id in notes as
+    `` merged_from=[...] ``. Nothing is deleted; the lineage moves into the note.
+
+    Rows whose group key cannot be computed (no params, no instance) are passed
+    through untouched rather than merged into a junk bucket.
+    """
+    def group_key(rec):
+        # ExperimentRecord and dicts are both accepted, exactly like validate().
+        if isinstance(rec, ExperimentRecord):
+            rec = rec.to_dict()
+        params = rec.get("params")
+        inst = rec.get("instance") or {}
+        if not isinstance(params, dict):
+            return None
+        parts = []
+        for k in key:
+            if k == "N_bits":
+                parts.append(inst.get("N_bits"))
+            elif k == "delta":
+                parts.append(params.get("delta"))
+            else:
+                parts.append(rec.get(k))
+        if any(p is None for p in parts):
+            return None
+        # params is a dict; freeze it so it can be a dict key
+        return tuple(repr(p) if isinstance(p, dict) else p for p in parts) + (
+            json.dumps(params, sort_keys=True, ensure_ascii=False),)
+
+    def ts_key(rec):
+        if isinstance(rec, ExperimentRecord):
+            rec = rec.to_dict()
+        raw = rec.get("timestamp") or ""
+        try:
+            return datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        except ValueError:
+            return datetime.min.astimezone()
+
+    groups = {}
+    passthrough = []
+    order = []
+    for rec in records:
+        if isinstance(rec, ExperimentRecord):
+            rec = rec.to_dict()
+        k = group_key(rec)
+        if k is None:
+            passthrough.append(rec)
+            continue
+        if k not in groups:
+            groups[k] = []
+            order.append(k)
+        groups[k].append(rec)
+
+    out = []
+    for k in order:
+        members = sorted(groups[k], key=ts_key)
+        keep = dict(members[-1])
+        dropped = [m.get("id") for m in members[:-1]]
+        if dropped:
+            note = keep.get("notes") or ""
+            keep["notes"] = (note + " " if note else "") + "{}={}".format(
+                merged_marker, sorted(str(d) for d in dropped))
+        out.append(keep)
+    out.extend(passthrough)
+    return out
+
+
+def dedupe_file(path) -> list:
+    """dedupe(load(path)) -- the analysis view of the append-only store."""
+    return dedupe(load(path))

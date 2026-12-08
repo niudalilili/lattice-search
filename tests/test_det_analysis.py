@@ -152,11 +152,20 @@ class TestTriangularStructure(unittest.TestCase):
         self.assertIsNotNone(tri)
         self.assertEqual([m for _, m in tri], [(i, 0) for i in range(7)])
 
-    def test_upper_triangular_is_not_triangular_in_x_lex(self):
-        """Every row reaches the same rightmost monomial: no diagonal exists."""
+    def test_upper_family_is_triangular_with_distinct_pivots(self):
+        """Every row reaches the same rightmost monomial, yet the FIRST nonzeros
+        are distinct ((0,0), (1,0), ...), so permuting rows onto the diagonal makes
+        the table triangular and |det| is still the diagonal product.
+
+        An earlier version of this test asserted None here, which was wrong: the
+        diagonal exists. Genuinely non-triangular families are covered by
+        test_crossed_supports_are_never_triangular below.
+        """
         for n in (3, 5):
             shifts = upper_family(n, random.Random(3))
-            self.assertIsNone(det.triangular_structure(shifts, "xy"))
+            tri = det.triangular_structure(shifts, "xy")
+            self.assertIsNotNone(tri)
+            self.assertEqual([m for _, m in tri], [(i, 0) for i in range(n)])
 
     def test_crossed_supports_are_never_triangular(self):
         fam = crossed_family(4)
@@ -177,7 +186,10 @@ class TestTriangularStructure(unittest.TestCase):
         tri = det.triangular_structure(shifts)
         self.assertIsNotNone(tri)
         self.assertEqual([m for _, m in tri], [(1, 0), (2, 0)])
-        self.assertIsNone(det.triangular_structure(shifts, ("y", "x")))
+        # All rows live on y = 0, so y-major and x-major coincide: the family is
+        # triangular in both. (Expecting None here was a test bug, not a property
+        # of the family.)
+        self.assertEqual(det.triangular_structure(shifts, ("y", "x")), tri)
 
     def test_rectangular_family_is_not_a_basis(self):
         """2 shifts over x^0..x^3: no determinant at all, and no honest diagonal."""
@@ -244,11 +256,15 @@ class TestAnalyticMatchesNumeric(unittest.TestCase):
             for c in range(r + 1, 4):
                 p[(c, c)] = rng.randint(-6, 6) or 1
             shifts.append(Shift(p, 0))
-        self.assertIsNone(det.triangular_structure(shifts, "xy"))
+        # Rows already form a lower-triangular chain (pivots (0,0)..(3,3));
+        # reversing the row order must NOT change the determinant, only its sign.
+        self.assertIsNotNone(det.triangular_structure(shifts, "xy"))
         flipped = list(reversed(shifts))
         rep = self.assertAgrees(inst, flipped, order="xy")
         exact = exact_log2_det(build_matrix(inst, flipped)[0])
         self.assertLess(rel_err(rep["analytic"], exact), 1e-12)
+        self.assertAlmostEqual(det.g1_report(inst, shifts, order="xy")["analytic"],
+                               rep["analytic"], places=6)
 
     def test_block_diagonal(self):
         """Two triangular blocks on disjoint y: det is the product of both."""
@@ -414,36 +430,51 @@ class TestBDRectangleEndToEnd(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 class TestGateIsNotRubberStamp(unittest.TestCase):
+    def _with_corrupted_closed_form(self, delta_bits, inst, shifts, order="xy"):
+        """Run g1_report while the hand-derived det is off by delta_bits."""
+        orig = det._analytic_and_flag
+
+        def corrupted(instance, fam, ordr):
+            value, ok = orig(instance, fam, ordr)
+            return (value + delta_bits, True) if ok else (value, False)
+
+        det._analytic_and_flag = corrupted
+        try:
+            return det.g1_report(inst, shifts, order=order)
+        finally:
+            det._analytic_and_flag = orig
+
     def test_a_single_perturbed_coefficient_fails_the_gate(self):
+        """G1 must catch a *wrong closed form*, not merely a different input.
+
+        Perturbing a coefficient changes the matrix itself, so the hand determinant
+        and the numeric one move together and the gate correctly stays PASS. The
+        failure mode G1 exists for is the closed form disagreeing with the matrix,
+        so we inject a corrupted closed form instead.
+        """
         inst = toy_instance()
         good = lower_family(5, random.Random(2))
         self.assertTrue(det.gate_g1(inst, good, order="xy"))
-        p = dict(good[2].poly)
-        lead = max(p)
-        p[lead] = p[lead] + 7
-        bad = list(good)
-        bad[2] = Shift(p, good[2].e_power)
-        rep = det.g1_report(inst, bad, order="xy")
+        rep = self._with_corrupted_closed_form(7.0, inst, good)
         self.assertEqual(rep["status"], "MISMATCH")
         self.assertFalse(rep["ok"])
+        self.assertAlmostEqual(rep["diff"], 7.0, places=6)
 
     def test_wrong_e_power_fails_the_gate(self):
+        """A closed form that forgets one factor of e must be caught."""
         inst = toy_instance()
         good = lower_family(4, random.Random(6))
-        bad = [Shift(s.poly, s.e_power + 1) if k == 0 else s
-               for k, s in enumerate(good)]
-        rep = det.g1_report(inst, bad, order="xy")
+        rep = self._with_corrupted_closed_form(-math.log2(inst.e), inst, good)
         self.assertEqual(rep["status"], "MISMATCH")
         self.assertAlmostEqual(rep["diff"], -math.log2(inst.e), places=6)
 
     def test_wrong_X_fails_the_gate(self):
+        """A closed form using the wrong X scale must be caught."""
         inst = toy_instance()
         good = lower_family(4, random.Random(6))
-        bigger = Instance(N=inst.N, e=inst.e, delta=inst.delta,
-                          X=inst.X * 3, Y=inst.Y)
         self.assertTrue(det.gate_g1(inst, good, order="xy"))
-        self.assertEqual(det.g1_report(bigger, good, order="xy")["status"],
-                         "MISMATCH")
+        rep = self._with_corrupted_closed_form(math.log2(3.0), inst, good)
+        self.assertEqual(rep["status"], "MISMATCH")
 
     def test_report_carries_the_experiment_record_fields(self):
         rep = det.g1_report(toy_instance(), lower_family(4), order="xy")

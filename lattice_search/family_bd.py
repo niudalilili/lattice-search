@@ -90,16 +90,34 @@ def gen_bd(N, e, m, t, delta=None):
     return _build(N, m, t, x_e=True, y_e=False)
 
 
+# The three siblings below are registered too, so repro/e2_bd.py --family can
+# compare all four end to end (shifts -> LLL -> factors) instead of only the
+# published one.  Registration names never collide with 'bd_sublattice'.
+
+
+@register("bd_published")
+def gen_bd_published(N, e, m, t, delta=None):
+    """Alias of gen_bd under an explicit name: y-shifts carry NO power of e.
+
+    These rows are only multiples of e^k at the true root (f^k is), not of
+    e^m, so their determinant is smaller but the HH precondition is weaker.
+    """
+    return _build(N, m, t, x_e=True, y_e=False)
+
+
+@register("bd_briefed")
 def gen_bd_briefed(N, e, m, t, delta=None):
     """Literal reading of the task brief: y-shifts also carry e^(m-k)."""
     return _build(N, m, t, x_e=True, y_e=True)
 
 
+@register("bd_plain")
 def gen_bd_plain(N, e, m, t, delta=None):
     """No e-powers anywhere: every shift is x^i y^j f^k."""
     return _build(N, m, t, x_e=False, y_e=False)
 
 
+@register("bd_dual")
 def gen_bd_dual(N, e, m, t, delta=None):
     """Accurate e-powers + split y-shifts (maximise the usable part).
 

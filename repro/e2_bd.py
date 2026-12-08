@@ -206,6 +206,12 @@ def run_one(family, bits=512, delta=0.25, m=2, t=1, seed=None, count=8,
                     notes.append('recover_factors returned a non-splitting pair '
                                  '(bug in verify)')
                     recovered = False
+                else:
+                    # The receipt the schema requires for factor_recovered=true:
+                    # the bit sizes AND the check that was actually run. Without
+                    # this the record is just a claim.
+                    notes.append('recovered %d+%d bit factors; p*q == N verified'
+                                 % (p.bit_length(), q.bit_length()))
             elif margin is not None and margin > 0:
                 notes.append('margin > 0 but no factor: the short vectors did '
                              'not vanish over Z at the root (HH is necessary, '

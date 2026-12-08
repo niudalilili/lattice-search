@@ -208,56 +208,135 @@ def render_md(rows, frontier, matrix, args, elapsed):
     return "\n".join(out) + "\n"
 
 
+# --------------------------------------------------------------------------- #
+# resumable runner (CPU discipline: <= 2 workers, batches, incremental jsonl)
+# --------------------------------------------------------------------------- #
+def cell_key(r):
+    return "%d|%.3f|%d|%d|%d" % (r["bits"], r["delta"], r["m"], r["t"], r["seed"])
+
+
+def load_jsonl(path):
+    """Read the incremental log; the LAST record for a cell wins."""
+    done = {}
+    if not os.path.exists(path):
+        return done
+    with open(path, "r", encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue                        # a half-written last line
+            done[cell_key(r)] = r
+    return done
+
+
+def run_batches(jobs, jsonl, workers=2, batch_seconds=45.0, max_batches=None):
+    """Run `jobs` in time-boxed batches, appending every cell to `jsonl`.
+
+    Each batch is at most min(workers, 2) processes and stops feeding new cells
+    after `batch_seconds`, so no single call burns a core for minutes. Every
+    finished cell is flushed immediately, which is what makes the run
+    resumable: re-running picks up exactly the cells still missing.
+    """
+    done = load_jsonl(jsonl)
+    todo = [j for j in jobs if cell_key(_job_row(j)) not in done]
+    print("resume: %d of %d cells already on disk, %d to do"
+          % (len(jobs) - len(todo), len(jobs), len(todo)), flush=True)
+    os.makedirs(os.path.dirname(jsonl), exist_ok=True)
+    batches = 0
+    while todo and (max_batches is None or batches < max_batches):
+        batches += 1
+        t0 = time.time()
+        chunk = todo
+        produced = []
+        if workers <= 1:
+            for job in chunk:
+                if time.time() - t0 > batch_seconds:
+                    break
+                produced.append(_one(job))
+            todo = [j for j in chunk if _job_row(j) not in produced]
+        else:
+            with mp.Pool(workers) as pool:
+                it = pool.imap_unordered(_one, chunk, chunksize=1)
+                submitted = 0
+                try:
+                    while submitted < len(chunk):
+                        res = next(it)
+                        produced.append(res)
+                        submitted += 1
+                        if time.time() - t0 > batch_seconds and submitted >= workers:
+                            break
+                except StopIteration:
+                    pass
+                pool.terminate()                   # drop the rest of the batch
+            got = {cell_key(r) for r in produced}
+            todo = [j for j in todo if cell_key(_job_row(j)) not in got]
+        with open(jsonl, "a", encoding="utf-8") as fh:
+            for r in produced:
+                fh.write(json.dumps(r, sort_keys=True) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        print("  batch %d: +%d cells (%.1fs), %d left"
+              % (batches, len(produced), time.time() - t0, len(todo)), flush=True)
+    return load_jsonl(jsonl), len(todo)
+
+
+def _job_row(job):
+    bits, delta, m, t, seed = job
+    return {"bits": bits, "delta": delta, "m": m, "t": t, "seed": seed}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--bits", type=int, nargs="+", default=[256, 512, 1024])
+    ap.add_argument("--bits", type=int, nargs="+", default=[512])
     ap.add_argument("--m", type=int, nargs="+", default=[2, 3, 4, 5, 6])
     ap.add_argument("--t", type=int, nargs="+", default=[0, 1, 2])
-    ap.add_argument("--delta-lo", type=float, default=0.15)
+    ap.add_argument("--delta-lo", type=float, default=0.20)
     ap.add_argument("--delta-hi", type=float, default=0.30)
     ap.add_argument("--delta-step", type=float, default=0.005)
     ap.add_argument("--seed", type=int, default=1)
-    ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 1))
+    ap.add_argument("--workers", type=int, default=2, choices=[1, 2],
+                    help="CPU discipline: never more than 2")
+    ap.add_argument("--batch-seconds", type=float, default=45.0)
+    ap.add_argument("--max-batches", type=int, default=None,
+                    help="stop after N batches (each <= batch-seconds)")
+    ap.add_argument("--resume-jsonl", default=os.path.join(_ROOT, "notes", "frontier.jsonl"))
     ap.add_argument("--out", default=os.path.join(_ROOT, "notes", "frontier.md"))
     ap.add_argument("--json-out", default=os.path.join(_ROOT, "notes", "frontier.json"))
-    ap.add_argument("--quick", action="store_true", help="1/3 of the grid")
-    ap.add_argument("--no-write", action="store_true")
+    ap.add_argument("--report-only", action="store_true",
+                    help="rebuild the tables from the jsonl without running anything")
     args = ap.parse_args(argv)
-    if args.quick:
-        args.delta_step *= 3
-        args.workers = max(1, args.workers // 2)
 
     deltas = rng_delta(args.delta_lo, args.delta_hi, args.delta_step)
     jobs = build_grid(args.bits, deltas, args.m, args.t, args.seed)
-    print("frontier: %d cells (%d bits x %d delta x %d m x %d t), %d workers"
-          % (len(jobs), len(args.bits), len(deltas), len(args.m), len(args.t),
-             args.workers), flush=True)
-
     t0 = time.time()
-    rows = []
-    if args.workers > 1:
-        with mp.Pool(args.workers) as pool:
-            for i, res in enumerate(pool.imap_unordered(_one, jobs, chunksize=4), 1):
-                rows.append(res)
-                if i % 50 == 0 or i == len(jobs):
-                    print("  %d/%d  (%.0fs)" % (i, len(jobs), time.time() - t0), flush=True)
+    if args.report_only:
+        done, left = load_jsonl(args.resume_jsonl), None
     else:
-        for i, job in enumerate(jobs, 1):
-            rows.append(_one(job))
-            if i % 25 == 0 or i == len(jobs):
-                print("  %d/%d  (%.0fs)" % (i, len(jobs), time.time() - t0), flush=True)
+        print("frontier: %d cells (bits=%s, %d deltas, m=%s, t=%s), %d workers"
+              % (len(jobs), args.bits, len(deltas), args.m, args.t, args.workers),
+              flush=True)
+        done, left = run_batches(jobs, args.resume_jsonl, workers=args.workers,
+                                 batch_seconds=args.batch_seconds,
+                                 max_batches=args.max_batches)
     elapsed = time.time() - t0
 
+    wanted = {cell_key(_job_row(j)) for j in jobs}
+    rows = [r for k, r in done.items() if k in wanted]
+    if left:
+        print("NOTE: %d cells still missing; the tables below cover %d/%d"
+              % (left, len(rows), len(jobs)), flush=True)
     frontier, matrix = summarize(rows, args.bits, args.m, args.t)
     md = render_md(rows, frontier, matrix, args, elapsed)
-    if not args.no_write:
-        os.makedirs(os.path.dirname(args.out), exist_ok=True)
-        with open(args.out, "w", encoding="utf-8") as fh:
-            fh.write(md)
-        with open(args.json_out, "w", encoding="utf-8") as fh:
-            json.dump({"rows": rows, "frontier": frontier, "matrix": matrix}, fh, indent=1)
-        print("wrote %s and %s" % (args.out, args.json_out), flush=True)
-    print(md[:4000] if args.no_write else "", flush=True)
+    os.makedirs(os.path.dirname(args.out), exist_ok=True)
+    with open(args.out, "w", encoding="utf-8") as fh:
+        fh.write(md)
+    with open(args.json_out, "w", encoding="utf-8") as fh:
+        json.dump({"rows": rows, "frontier": frontier, "matrix": matrix}, fh, indent=1)
+    print("wrote %s and %s" % (args.out, args.json_out), flush=True)
     print("total wall clock: %.1f s" % elapsed)
 
 
