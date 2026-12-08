@@ -15,24 +15,31 @@
 |---|---|---:|---:|:---:|---:|
 | `E2-canonical-512-m6-t3` | canonical | 49 | -150.610 | no | — |
 | `E2-diagnostic-512-m6-t3-noy-e` | bd_sublattice | 49 | +505.000 | no | — |
-| `E2-bd-sublattice-m2-t1-256b-d0450` † | bd_sublattice | 9 | -90.786 | no | 0.0004 |
+| `E2-bd-sublattice-m2-t1-256b-d0450` † | bd_sublattice | 9 | -6.126 | no | 0.0004 |
 | `E2-rect-m1-t0-256b-d0250` † | rect | 3 | -2.136 | no | 0.0001 |
-| `E2-bd-sublattice-m2-t1-256b-d0250` † | bd_sublattice | 9 | -28.960 | no | 0.0005 |
+| `E2-bd-sublattice-m2-t1-256b-d0250` † | bd_sublattice | 9 | +55.455 | no | 0.0004 |
 | `G3-256-d0140-m3-t0` † | bd_sublattice | 10 | +51.146 | yes | 0.0427 |
 | `G3-1024-d0245-m3-t0` | bd_sublattice | 10 | +4.228 | yes | 0.0650 |
 | `G3-512-d0245-m3-t0` | bd_sublattice | 10 | -0.836 | yes | 0.0620 |
 | `G3-1024-d0260-m3-t0` | bd_sublattice | 10 | -26.636 | no | — |
-| `E2-rect-m1-t0-256b-d0250` † | rect | 3 | -2.352 | no | 0.0001 |
+| `E2-rect-m1-t0-256b-d0250` † | rect | 3 | -2.292 | no | 0.0001 |
+| `E2-bd-sublattice-m2-t1-256b-d0450` † | bd_sublattice | 9 | -90.786 | no | 0.0005 |
+| `E2-bd-sublattice-m2-t1-256b-d0250` † | bd_sublattice | 9 | -28.960 | no | 0.0004 |
 | `G3-1024-d0265-m4-t1` | bd_sublattice | 20 | -48.400 | yes | — |
-| `G3-1024-d0267-m4-t1` | bd_sublattice | 20 | — | yes | — |
-| `G3-1024-d0268-m4-t1` | bd_sublattice | 20 | — | no | — |
-| `G3-512-d0266-m4-t1` | bd_sublattice | 20 | — | yes | — |
+| `G3-1024-d0267-m4-t1-margin` † | bd_sublattice | 20 | -55.164 | yes | — |
+| `G3-1024-d0268-m4-t1-margin` † | bd_sublattice | 20 | -56.230 | no | — |
+| `G3-512-d0266-m4-t1-margin` † | bd_sublattice | 20 | -32.818 | yes | — |
 | `G3-512-d0245-m3-t0-baseline` | bd_sublattice | 10 | -1.590 | yes | — |
 | `E1-wiener-1024` | wiener | 1 | — | yes | — |
 
 † 该行为重复实验合并后的代表行，被并入的行：
-- `E2-bd-sublattice-m2-t1-256b-d0450` ← ['E2-bd-sublattice-m2-t1-256b-d0450', 'E2-bd-sublattice-m2-t1-256b-d0450', 'E2-bd-sublattice-m2-t1-256b-d0450', 'E2-bd-sublattice-m2-t1-256b-d0450', 'E2-bd-sublattice-m2-t1-256b-d0450', 'E2-bd-sublattice-m2-t1-256b-d0450', 'E2-bd-sublattice-m2-t1-256b-d0450']
+- `E2-bd-sublattice-m2-t1-256b-d0450` ← ['E2-bd-sublattice-m2-t1-256b-d0450', 'E2-bd-sublattice-m2-t1-256b-d0450', 'E2-bd-sublattice-m2-t1-256b-d0450', 'E2-bd-sublattice-m2-t1-256b-d0450', 'E2-bd-sublattice-m2-t1-256b-d0450']
 - `E2-rect-m1-t0-256b-d0250` ← ['E2-rect-m1-t0-256b-d0250', 'E2-rect-m1-t0-256b-d0250', 'E2-rect-m1-t0-256b-d0250', 'E2-rect-m1-t0-256b-d0250', 'E2-rect-m1-t0-256b-d0250']
-- `E2-bd-sublattice-m2-t1-256b-d0250` ← ['E2-bd-sublattice-m2-t1-256b-d0250', 'E2-bd-sublattice-m2-t1-256b-d0250', 'E2-bd-sublattice-m2-t1-256b-d0250', 'E2-bd-sublattice-m2-t1-256b-d0250', 'E2-bd-sublattice-m2-t1-256b-d0250', 'E2-bd-sublattice-m2-t1-256b-d0250', 'E2-bd-sublattice-m2-t1-256b-d0250']
+- `E2-bd-sublattice-m2-t1-256b-d0250` ← ['E2-bd-sublattice-m2-t1-256b-d0250', 'E2-bd-sublattice-m2-t1-256b-d0250', 'E2-bd-sublattice-m2-t1-256b-d0250', 'E2-bd-sublattice-m2-t1-256b-d0250', 'E2-bd-sublattice-m2-t1-256b-d0250']
 - `G3-256-d0140-m3-t0` ← ['E2-bd-sublattice-m3-t0-256b-d0140']
-- `E2-rect-m1-t0-256b-d0250` ← ['E2-rect-m1-t0-256b-d0250']
+- `E2-rect-m1-t0-256b-d0250` ← ['E2-rect-m1-t0-256b-d0250', 'E2-rect-m1-t0-256b-d0250']
+- `E2-bd-sublattice-m2-t1-256b-d0450` ← ['E2-bd-sublattice-m2-t1-256b-d0450', 'E2-bd-sublattice-m2-t1-256b-d0450', 'E2-bd-sublattice-m2-t1-256b-d0450', 'E2-bd-sublattice-m2-t1-256b-d0450', 'E2-bd-sublattice-m2-t1-256b-d0450', 'E2-bd-sublattice-m2-t1-256b-d0450', 'E2-bd-sublattice-m2-t1-256b-d0450']
+- `E2-bd-sublattice-m2-t1-256b-d0250` ← ['E2-bd-sublattice-m2-t1-256b-d0250', 'E2-bd-sublattice-m2-t1-256b-d0250', 'E2-bd-sublattice-m2-t1-256b-d0250', 'E2-bd-sublattice-m2-t1-256b-d0250', 'E2-bd-sublattice-m2-t1-256b-d0250', 'E2-bd-sublattice-m2-t1-256b-d0250', 'E2-bd-sublattice-m2-t1-256b-d0250']
+- `G3-1024-d0267-m4-t1-margin` ← ['G3-1024-d0267-m4-t1']
+- `G3-1024-d0268-m4-t1-margin` ← ['G3-1024-d0268-m4-t1']
+- `G3-512-d0266-m4-t1-margin` ← ['G3-512-d0266-m4-t1']
