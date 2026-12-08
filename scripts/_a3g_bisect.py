@@ -59,7 +59,7 @@ def cached_probe(cache, m, t, delta, bits=512):
     return r
 
 
-def bisect_max(m, t, lo=0.20, hi=0.30, tol=1e-3, budget_s=50):
+def bisect_max(m, t, lo=0.20, hi=0.30, tol=1e-3, budget_s=110):
     """Largest delta with recovered=True, to tol. Stops early on the time budget."""
     cache = _load()
     t0 = time.time()
