@@ -404,6 +404,7 @@ def render_v2(rows, args, elapsed, missing):
         w(msg % (d0["delta"], d0["margin"], min(r["margin"] for r in t0),
                  d1["delta"], d1["margin"], w1["margin"],
                  abs(w1["margin"] - min(r["margin"] for r in t0))))
+        w("")
     w("## (d) seed flip: the attack is probabilistic")
     w("")
     flip = {}

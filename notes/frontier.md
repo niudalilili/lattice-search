@@ -14,7 +14,7 @@
 | t | 0, 1 |
 | seeds | 1, 2 (boundary = any seed recovered) |
 | cells | 390 usable |
-| wall clock | 9.7 s, <=2 workers |
+| wall clock | 0.0 s, <=2 workers |
 
 ## (a) boundary table vs A3's independent delta_max
 
@@ -40,13 +40,20 @@
 
 ## (c) the counter-intuitive line
 
-**Turning y-shifts on makes the HH margin MORE negative while making the
-attack reach FURTHER.**  With t = 0 the last recovering cell sits at margin
->= -6.4 bits; with t = 1 factors are still recovered at delta = 0.2625 with
-margin = %.1f bits. The margin is therefore not a gate at all in this
-regime: the boundary is set by the n_vanishing phase transition (do the
-short vectors stop vanishing at the root?), which the HH inequality does
-not model.
+**Turning y-shifts on makes the HH margin MORE negative while making the attack reach FURTHER.**  At t = 0 the deepest recovery is delta = 0.2475 (margin -2.7 bits) and no t = 0 cell survives a margin below -6.4 bits. With t = 1 recovery goes on to delta = 0.2675 at margin -33.3 bits, and the worst recovering t = 1 cell sits at -37.6 bits -- 31 bits more negative than anything t = 0 ever survives -- yet it succeeds. The margin is not a gate here: the boundary is the n_vanishing phase transition (do the short vectors stop vanishing at the root?), which the HH inequality does not model.
+
+## (d) seed flip: the attack is probabilistic
+
+Cells where the two seeds disagree: 2 of 195 (one recovered, one did not).
+
+| m | t | delta |seed 1 | seed 2 |
+|---|---|---|---|---|
+| 3 | 1 | 0.2625 | no | YES |
+| 4 | 1 | 0.2675 | no | YES |
+
+> The boundary column above takes _any_ seed, so those rows mark the
+> optimistic edge of a band rather than a sharp line. A single seed would
+> have printed a boundary that moves a grid step between instances.
 
 ## raw cells
 
