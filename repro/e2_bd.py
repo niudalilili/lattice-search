@@ -295,6 +295,29 @@ def sweep(family, bits=512, delta=0.25, m_range=range(2, 9), t=1, seed=None,
     return rows, written
 
 
+#: Which BD family the runner is actually building. After 2026-12-08 the default
+#: `bd_sublattice` is the corrected family (x_e=True, y_e=True) and the no-e
+#: variant is registered as `bd_published`. Anything else emits no y-shift row,
+#: so the flag is not a semantic claim for it -- but §5 still wants the key.
+Y_E_BY_FAMILY = {
+    "bd_sublattice": True,
+    "bd_published": False,
+    "rect": False,
+    "family_rect": False,
+}
+
+
+def _record_params(res):
+    t = int(res["t"])
+    params = {"m": res["m"], "t": res["t"], "delta": res["delta"]}
+    if t == 0:
+        params["y_e"] = None          # no y-shift row exists: irrelevant
+    else:
+        params["y_e"] = Y_E_BY_FAMILY.get(res["family"], False)
+    return params
+
+
+
 def to_record(res, family):
     """Map a run_one result onto the §5 ExperimentRecord contract."""
     inst = res['_instance']
@@ -310,7 +333,10 @@ def to_record(res, family):
         log2_det=None,
         backend=backends.available_backends()[0],
         margin_bits=None if res['margin'] is None else float(res['margin']),
-        params={'m': res['m'], 't': res['t'], 'delta': res['delta']},
+        # y_e is mandatory in the §5 record: true/false whenever t >= 1 (the only
+        # field separating the corrected bd_sublattice family from bd_published),
+        # null for t = 0 where no y-shift row exists.
+        params=_record_params(res),
         reduce_seconds=res['reduce_seconds'],
         roots_found=1 if res['recovered'] else 0,
         factor_recovered=bool(res['recovered']),

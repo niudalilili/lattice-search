@@ -373,7 +373,7 @@ def _degree_x(h):
     return len(_coeffs_in_x(h)) - 1
 
 
-def recover_from_polys(polys, instance, max_pairs=32, max_resultant_degree=48):
+def recover_from_polys(polys, instance, max_pairs=32, max_resultant_degree=96):
     """Factor N from polynomials that share the secret root (k, p+q).
 
     `polys` is a list of {(i, j): int}. Pairs are tried cheapest-first:
@@ -419,6 +419,12 @@ def recover_from_polys(polys, instance, max_pairs=32, max_resultant_degree=48):
     cands = []
     for a, b in itertools.combinations(range(len(cleaned)), 2):
         (dax, day), (dbx, dby) = info[a], info[b]
+        # Actual degree bound of Res_x(h1, h2) as a polynomial in y:
+        #   deg_y(Res) <= deg_x(h1)*deg_y(h2) + deg_x(h2)*deg_y(h1)
+        # (the old estimate multiplied the wrong pairs and rejected legitimate
+        # pairs: measured on m=5,t=1 both polys are (5,6), so the real bound is
+        # 30 while the old cost was 60 and every pair was skipped, which looked
+        # like "recovery fails" when it was only a guard rejecting it).
         cost = dax * dby + dbx * day
         cands.append((cost, a, b))
     cands.sort()

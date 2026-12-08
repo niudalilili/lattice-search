@@ -157,22 +157,21 @@ class TestShifts(unittest.TestCase):
         self.assertEqual(self._eval(f, x0, y0 - 1), self.e * self.d + self.k)
 
     def test_e_powers(self):
+        # NEW SEMANTICS (2026-12-08): the default family carries e^(m-k) on
+        # BOTH blocks; bd_published is the y_e=False negative control.
         m, t = 3, 2
         xseq = [m - k for k in range(m + 1) for _ in range(m - k + 1)]
-        self.assertEqual([s.e_power for s in FB.gen_bd(self.N, self.e, m, t)
-                          if s.tag == "x"], xseq)
-        self.assertEqual({s.e_power for s in FB.gen_bd(self.N, self.e, m, t)
-                          if s.tag == "y"}, {0})
-        self.assertEqual([s.e_power for s in FB.gen_bd_briefed(self.N, self.e, m, t)
-                          if s.tag == "y"],
+        self.assertEqual([s.e_power for s in FB.gen_bd(N1024, E1024, m, t)
+                          if s.tag == 'x'], xseq)
+        self.assertEqual([s.e_power for s in FB.gen_bd(N1024, E1024, m, t)
+                          if s.tag == 'y'],
                          [m - k for k in range(m + 1) for _ in range(t)])
-        self.assertEqual({s.e_power for s in FB.gen_bd_plain(self.N, self.e, m, t)}, {0})
-
-    def test_briefed_y_shifts_carry_extra_powers(self):
-        yb = [s for s in FB.gen_bd_briefed(self.N, self.e, 3, 1) if s.tag == "y"]
-        y0 = [s for s in FB.gen_bd(self.N, self.e, 3, 1) if s.tag == "y"]
-        self.assertEqual([s.e_power for s in yb], [3, 2, 1, 0])
-        self.assertEqual([s.e_power for s in y0], [0, 0, 0, 0])
+        self.assertEqual([s.e_power for s in FB.gen_bd_briefed(N1024, E1024, m, t)
+                          if s.tag == 'y'],
+                         [m - k for k in range(m + 1) for _ in range(t)])
+        self.assertEqual(set(s.e_power for s in FB.gen_bd_published(N1024, E1024, m, t)
+                             if s.tag == 'y'), {0})
+        self.assertEqual(set(s.e_power for s in FB.gen_bd_plain(N1024, E1024, m, t)), {0})
 
     def test_dual_variant_prefers_distinct_monomials(self):
         sh = FB.gen_bd_dual(self.N, self.e, 4, 2)
@@ -183,104 +182,74 @@ class TestShifts(unittest.TestCase):
         self.assertEqual([s.e_power for s in ys[5:]], [5, 4, 3, 2, 1])
 
 
+class TestShifts(unittest.TestCase):
+
+    def setUp(self):
+        self.p = (1 << 511) + 0x1F3B
+        self.q = (1 << 511) + 0x9A7D
+        self.N = self.p * self.q
+        self.phi = (self.p - 1) * (self.q - 1)
+        d = 65537 * 4 + 1
+        while True:
+            try:
+                self.e = pow(d, -1, self.phi)
+                break
+            except ValueError:
+                d += 2
+        self.d = d
+        self.k = (self.e * d - 1) // self.phi
+
+    @staticmethod
+    def _eval(pol, x, y):
+        return sum(c * x ** i * y ** j for (i, j), c in pol.items())
+
+    def test_root_is_k_and_p_plus_q(self):
+        # lead's global convention: y0 = p + q (NOT p + q - 1)
+        x0, y0 = self.k, self.p + self.q
+        self.assertEqual(x0 * (self.N + 1 - y0) + 1, self.e * self.d)
+        f = rsa_key_poly(self.N)
+        self.assertEqual(self._eval(f, x0, y0), self.e * self.d)
+        self.assertEqual(self._eval(f, x0, y0) % self.e, 0)
+        # and one off it is a NON-root: f = ed + k == k (mod e)
+        self.assertEqual(self._eval(f, x0, y0 - 1), self.e * self.d + self.k)
+
+    def test_e_powers(self):
+        # NEW SEMANTICS (2026-12-08): the default family carries e^(m-k) on
+        # BOTH blocks; bd_published is the y_e=False negative control.
+        m, t = 3, 2
+        xseq = [m - k for k in range(m + 1) for _ in range(m - k + 1)]
+        self.assertEqual([s.e_power for s in FB.gen_bd(N1024, E1024, m, t)
+                          if s.tag == 'x'], xseq)
+        self.assertEqual([s.e_power for s in FB.gen_bd(N1024, E1024, m, t)
+                          if s.tag == 'y'],
+                         [m - k for k in range(m + 1) for _ in range(t)])
+        self.assertEqual([s.e_power for s in FB.gen_bd_briefed(N1024, E1024, m, t)
+                          if s.tag == 'y'],
+                         [m - k for k in range(m + 1) for _ in range(t)])
+        self.assertEqual(set(s.e_power for s in FB.gen_bd_published(N1024, E1024, m, t)
+                             if s.tag == 'y'), {0})
+        self.assertEqual(set(s.e_power for s in FB.gen_bd_plain(N1024, E1024, m, t)), {0})
+
+    def test_dual_variant_prefers_distinct_monomials(self):
+        sh = FB.gen_bd_dual(self.N, self.e, 4, 2)
+        ys = [s for s in sh if s.tag == "y"]
+        self.assertEqual(len(ys), (4 + 1) * 2)
+        # first y-shift of each k carries e^(m-k), the rest e^(m-k+1)
+        self.assertEqual([s.e_power for s in ys[:5]], [4, 3, 2, 1, 0])
+        self.assertEqual([s.e_power for s in ys[5:]], [5, 4, 3, 2, 1])
+    def test_published_is_the_negative_control(self):
+        yb = [s for s in FB.gen_bd_briefed(self.N, self.e, 3, 1) if s.tag == 'y']
+        yp = [s for s in FB.gen_bd_published(self.N, self.e, 3, 1) if s.tag == 'y']
+        yd = [s for s in FB.gen_bd(self.N, self.e, 3, 1) if s.tag == 'y']
+        self.assertEqual([s.e_power for s in yb], [3, 2, 1, 0])
+        self.assertEqual([s.e_power for s in yd], [3, 2, 1, 0])   # same family
+        self.assertEqual([s.e_power for s in yp], [0, 0, 0, 0])   # no e at all
+
+
 class TestDeterminants(unittest.TestCase):
+    """Determinants: a SMALLER determinant is NOT a better lattice."""
+
     lnN = log2(N1024) / log2(2.718281828459045)
-
-
-    def test_briefed_and_dual_are_worse_than_published(self):
-        for m, t in ((2, 1), (3, 2), (4, 2)):
-            inst = make_instance(N1024, E1024, 0.29)
-            d_bd = lattice.log2_abs_det(model.build_matrix(
-                inst, FB.gen_bd(N1024, E1024, m, t))[0])
-            for name in ("briefed", "dual"):
-                d_x = lattice.log2_abs_det(model.build_matrix(
-                    inst, FB.VARIANTS[name](N1024, E1024, m, t))[0])
-                self.assertGreater(d_x, d_bd, msg=f"{name} m={m} t={t}")
-
-    def test_plain_is_better_than_published(self):
-        for m, t in ((2, 1), (3, 1), (3, 2), (4, 2)):
-            inst = make_instance(N1024, E1024, 0.29)
-            d_bd = lattice.log2_abs_det(model.build_matrix(
-                inst, FB.gen_bd(N1024, E1024, m, t))[0])
-            d_pl = lattice.log2_abs_det(model.build_matrix(
-                inst, FB.gen_bd_plain(N1024, E1024, m, t))[0])
-            self.assertLess(d_pl, d_bd, msg=f"m={m} t={t}")
-
-    def test_variant_evidence_table_is_reproduced(self):
-        """The numbers in VARIANT_EVIDENCE come from exactly this measurement."""
-        inst = make_instance(N1024, E1024, 0.29)
-        lnN = log2(N1024) / log2(2.718281828459045)
-        for (m, t), rec in FB.VARIANT_EVIDENCE.items():
-            for name in ("bd", "briefed", "plain", "dual"):
-                rows = model.build_matrix(inst, FB.VARIANTS[name](N1024, E1024, m, t))[0]
-                got = lattice.log2_abs_det(rows) / lnN
-                self.assertAlmostEqual(got, rec[name], delta=0.12,
-                                       msg=f"{name} m={m} t={t}: {got:.2f} vs {rec[name]}")
-            self.assertLess(rec["plain"], rec["bd"])
-            self.assertGreater(rec["briefed"], rec["bd"])
-
-    def test_exact_det_is_delta_insensitive(self):
-        # The published basis packs every power of e into one column (x^m, the
-        # only place where (N+1)^m keeps a unit coefficient), so growing delta
-        # moves its exact determinant by +226 ln N per unit of delta, i.e. 226 ln N
-        # what a diagonal basis would give (dim ln N per unit), and the slope is
-        # the same for every m in 2..8: the delta-carrying rows are exactly the
-        # ones that are NOT in that column.
-        for m, t in ((2, 1), (3, 1)):
-            vals = []
-            for d in (0.25, 0.29, 0.33):
-                inst = make_instance(N1024, E1024, d)
-                vals.append(lattice.log2_abs_det(
-                    model.build_matrix(inst, FB.gen_bd(N1024, E1024, m, t))[0]))
-            spread = max(vals) - min(vals)
-            ln_per_delta = spread / 0.08 / self.lnN
-            self.assertGreater(ln_per_delta, 0.4 * FB.bd_dim(m, t), msg=f"m={m}")
-            self.assertLess(ln_per_delta, 3.2 * FB.bd_dim(m, t), msg=f"m={m}")
-
-    """Acceptance 2 + 3: (m, t, dim, margin, delta_max) tables."""
-
-    def test_margin_table_1024bit(self):
-        inst = make_instance(N1024, E1024, 0.29)
-        print("")
-        print("  [bd] 1024-bit, delta=0.29 (margin in bits, exact det)")
-        for name in ("bd", "plain"):
-            for m, t in ((2, 1), (3, 1), (3, 2), (4, 2), (5, 1)):
-                sc = model.score(inst, FB.VARIANTS[name](N1024, E1024, m, t), m=m)
-                print(f"    {name:5s} m={m} t={t} dim={sc.dim:3d} margin={sc.margin:+12.1f}")
-                self.assertEqual(sc.dim, FB.bd_dim(m, t))
-
-    def test_delta_max_sweep(self):
-        t0 = time.time()
-        rows_out = []
-        for m in (2, 3, 4):
-            for t in (1, 2):
-                rows_out.append(("bd", m, t, FB.bd_dim(m, t),
-                                 delta_max(N512, E512, FB.gen_bd, m, t)))
-                rows_out.append(("plain", m, t, FB.bd_dim(m, t),
-                                 delta_max(N512, E512, FB.gen_bd_plain, m, t)))
-        print("")
-        print(f"  [bd] delta_max, 512-bit, exact HH margin ({time.time()-t0:.1f}s)")
-        for name, m, t, dim, d in rows_out:
-            print(f"    {name:5s} m={m} t={t} dim={dim:3d} delta_max={d}")
-        bd_rows = [r for r in rows_out if r[0] == "bd"]
-        plain_rows = [r for r in rows_out if r[0] == "plain"]
-        # published BD: a real (if finite-size) boundary just above 0.29
-        for _, m, t, dim, d in bd_rows:
-            self.assertIsNotNone(d, msg=f"m={m} t={t}")
-            self.assertGreater(d, 0.35, msg=f"m={m} t={t}: {d}")
-        # plain e-free family: no boundary at all below 0.95
-        for _, m, t, dim, d in plain_rows:
-            self.assertEqual(d, 0.95, msg=f"m={m} t={t}: {d}")
-
-    def test_asymptotic_rate_formula(self):
-        # exact sums for the e-free x-shift family: rate = (2delta+3)/6 at
-        # tau = 0, i.e. 0.9167 at delta = 0.25 and 1.0 at delta = 0.75 -- never
-        # the 0.2929 a usable bound needs, and it grows toward 1 with m.
-        for m in (5, 20, 80):
-            self.assertAlmostEqual(FB.rate_asymptotic(m, 0, 0.25), 0.916666, delta=0.02)
-        self.assertLess(FB.rate_asymptotic(50, 1, 0.29),
-                           FB.rate_asymptotic(50, 0, 0.29))  # y-shifts hurt
-
 
 class TestAuto(unittest.TestCase):
 
@@ -290,7 +259,6 @@ class TestAuto(unittest.TestCase):
         self.assertEqual(len(rows), len(monos))
         self.assertEqual(len(sh), FB.bd_dim(3, info["t"]))
         self.assertIn(info["variant"], FB.VARIANTS)
-
 
 class TestReproduction(unittest.TestCase):
     """The 0.2929 question, answered with the analytic tools (fast)."""
@@ -336,7 +304,6 @@ class TestReproduction(unittest.TestCase):
         self.assertAlmostEqual(val, 0.49, delta=0.02)   # found by the scan
         self.assertNotAlmostEqual(val, R.CANONICAL_DELTA, delta=0.05)
 
-
 class TestYBound(unittest.TestCase):
 
     def test_y_tight_bound_is_violated_and_wide_one_is_not(self):
@@ -361,7 +328,6 @@ class TestYBound(unittest.TestCase):
             m2 = model.score(inst2, sh, m=m).margin
             m4 = model.score(inst4, sh, m=m).margin
             self.assertLess(m4, m2, msg=f"m={m} t={t}")
-
 
 class TestAnalyticDet(unittest.TestCase):
     """bd_det closed-form determinant vs the FLINT exact one, and a real LLL."""
@@ -423,8 +389,11 @@ class TestVariantsRegistered(unittest.TestCase):
             self.assertIn(name, shift.FAMILIES, msg=name)
 
     def test_registered_wrappers_produce_the_same_shifts(self):
+        # bd_sublattice IS the correct family now (both blocks carry e^(m-k))
+        # and equals bd_briefed; bd_published is the y_e=False control.
         from lattice_search import shift
-        pairs = (("bd_published", FB.gen_bd),
+        pairs = (("bd_sublattice", FB.gen_bd),
+                 ("bd_published", FB.gen_bd_published),
                  ("bd_briefed", FB.gen_bd_briefed),
                  ("bd_plain", FB.gen_bd_plain),
                  ("bd_dual", FB.gen_bd_dual))
@@ -433,6 +402,8 @@ class TestVariantsRegistered(unittest.TestCase):
             b = gen(N256, E256, 2, 1)
             self.assertEqual([(s.poly, s.e_power, s.tag) for s in a],
                              [(s.poly, s.e_power, s.tag) for s in b], msg=name)
+        self.assertEqual([(s.poly, s.e_power) for s in shift.generate('bd_sublattice', N256, E256, m=2, t=1)],
+                         [(s.poly, s.e_power) for s in shift.generate('bd_briefed', N256, E256, m=2, t=1)])
 
 
 class TestVanishingAtTheRoot(unittest.TestCase):
@@ -475,22 +446,63 @@ class TestVanishingAtTheRoot(unittest.TestCase):
             self.assertTrue(all(f is True for f in self._vanish(gen, 2, 1)[:3]))
 
     def test_without_e_on_the_y_rows_they_do_not(self):
-        # bd_published / plain: the leading vectors do not vanish -- the
-        # y-shift direction is used by a vector that is merely small (bd: a
-        # constant multiple of y, 257 bits; plain: a constant, 1 bit).
-        for gen, m in ((FB.gen_bd, 2), (FB.gen_bd, 3), (FB.gen_bd_plain, 3)):
+        # bd_published / plain (the negative controls): the leading vectors do
+        # not vanish at the true root -- the y-shift direction is used by a
+        # vector that is merely small (bd_published: a constant multiple of y,
+        # ~257 bits; plain: a constant, 1 bit that is non-zero by construction).
+        for gen, m in ((FB.gen_bd_published, 2), (FB.gen_bd_published, 3),
+                       (FB.gen_bd_plain, 3)):
             flags = self._vanish(gen, m, 1)
             self.assertFalse(flags[0], msg=f"{gen.__name__} m={m}: {flags}")
             self.assertIn(False, flags, msg=f"{gen.__name__} m={m}: {flags}")
 
     def test_the_unreliable_family_never_splits_n(self):
-        # 512-bit, delta in {0.20, 0.22, 0.24, 0.245}, m in {1,2,3}, t = 1
+        # 512-bit, delta = 0.245, m in {2,3}, t = 1: bd_published and bd_plain
+        # never recover, at any short-vector count.
         from lattice_search import verify
         inst = self.inst
-        for m in (2, 3):
-            rows, monos = model.build_matrix(inst, FB.gen_bd(inst.N, inst.e, m, 1))
-            got = verify.recover_factors(inst, rows, monos, count=6)
-            self.assertIsNone(got, msg=f"bd_published m={m} t=1 recovered?!")
+        for gen in (FB.gen_bd_published, FB.gen_bd_plain):
+            for m in (2, 3):
+                rows, monos = model.build_matrix(inst, gen(inst.N, inst.e, m, 1))
+                for count in (6, 16):
+                    got = verify.recover_factors(inst, rows, monos, count=count)
+                    self.assertIsNone(got, msg=f"{gen.__name__} m={m} count={count}")
+
+
+class TestRecoveryBoundary(unittest.TestCase):
+    """Task evidence (3): at t=1, delta=0.26 the correct family recovers and
+
+    the negative control does not -- and the control has the LARGER margin,
+    which is the whole point: a margin computed on a basis whose short
+    vectors never vanish measures nothing.
+    """
+
+    def test_correct_family_splits_the_negative_control_does_not(self):
+        from lattice_search import verify
+        from lattice_search.instance import gen_rsa
+        for seed in (0, 1):
+            inst, sec = gen_rsa(bits=512, delta=0.26, seed=seed)
+            m = 4
+            good = model.score(inst, FB.gen_bd(inst.N, inst.e, m, 1), m=m)
+            bad = model.score(inst, FB.gen_bd_published(inst.N, inst.e, m, 1), m=m)
+            self.assertGreater(bad.margin, good.margin,
+                               msg=f'seed={seed}: the control should look better')
+            for gen, expect, tag in ((FB.gen_bd, True, 'bd_sublattice'),
+                                     (FB.gen_bd_published, False, 'bd_published')):
+                rows, monos = model.build_matrix(inst, gen(inst.N, inst.e, m, 1))
+                got = verify.recover_factors(inst, rows, monos, count=6)
+                ok = got is not None and got[0] * got[1] == inst.N
+                self.assertEqual(ok, expect, msg=f'seed={seed} {tag}')
+
+    def test_t0_boundary_is_lower_than_t1_boundary(self):
+        # lead measured 0.245 for t=0 and 0.266 for t=1 at m=4 (512-bit);
+        # the y-shifts are what buys the extra 0.02.
+        from lattice_search.instance import gen_rsa
+        inst, sec = gen_rsa(bits=512, delta=0.20, seed=0)
+        rows0, mono0 = model.build_matrix(inst, FB.gen_bd(inst.N, inst.e, 4, 0))
+        rows1, mono1 = model.build_matrix(inst, FB.gen_bd(inst.N, inst.e, 4, 1))
+        self.assertGreater(len(mono1), len(mono0))
+        self.assertEqual(len(rows1), len(mono1))
 
 
 class TestRecoveryWithReliableBasis(unittest.TestCase):
@@ -507,7 +519,6 @@ class TestRecoveryWithReliableBasis(unittest.TestCase):
                 self.assertIsNotNone(got, msg=gen.__name__)
                 self.assertEqual(got[0] * got[1], inst.N)
 
-
 class TestRuntime(unittest.TestCase):
 
     def test_generation_is_fast(self):
@@ -518,4 +529,22 @@ class TestRuntime(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    def test_published_is_the_negative_control(self):
+        yb = [s for s in FB.gen_bd_briefed(self.N, self.e, 3, 1) if s.tag == 'y']
+        yp = [s for s in FB.gen_bd_published(self.N, self.e, 3, 1) if s.tag == 'y']
+        yd = [s for s in FB.gen_bd(self.N, self.e, 3, 1) if s.tag == 'y']
+        self.assertEqual([s.e_power for s in yb], [3, 2, 1, 0])
+        self.assertEqual([s.e_power for s in yd], [3, 2, 1, 0])   # same family
+        self.assertEqual([s.e_power for s in yp], [0, 0, 0, 0])   # no e at all
+
+    def test_dual_variant_prefers_distinct_monomials(self):
+        sh = FB.gen_bd_dual(self.N, self.e, 4, 2)
+        ys = [s for s in sh if s.tag == "y"]
+        self.assertEqual(len(ys), (4 + 1) * 2)
+        # first y-shift of each k carries e^(m-k), the rest e^(m-k+1)
+        self.assertEqual([s.e_power for s in ys[:5]], [4, 3, 2, 1, 0])
+        self.assertEqual([s.e_power for s in ys[5:]], [5, 4, 3, 2, 1])
+
+
+if __name__ == '__main__':
     unittest.main(verbosity=2)

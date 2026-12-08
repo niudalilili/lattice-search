@@ -155,6 +155,7 @@ class TestFactorReceipt(unittest.TestCase):
     def base(self, **over):
         kw = dict(id="G3-x", family="bd_sublattice", N_bits=1024, e_bits=1024,
                   dim=10, log2_det=None, backend="flint", margin_bits=4.228,
+                  params={"m": 4, "t": 1, "delta": 0.265, "y_e": True},
                   reduce_seconds=0.065, roots_found=1, factor_recovered=True,
                   g3_root=True, notes="")
         kw.update(over)
@@ -163,7 +164,7 @@ class TestFactorReceipt(unittest.TestCase):
     def test_claim_without_receipt_is_rejected(self):
         errs = ex.validate(self.base())
         self.assertTrue(errs)
-        self.assertIn("receipt", errs[0])
+        self.assertTrue(any("receipt" in e for e in errs), errs)
 
     def test_notes_receipt_accepted(self):
         rec = self.base(notes="recovered 512+512 bit; p*q == N checked")
@@ -196,8 +197,11 @@ class TestDedupe(unittest.TestCase):
     """Analysis-side merge: the store stays append-only, the view gets clean."""
 
     def rec(self, id_, ts, m=2, t=1, delta=0.25, N_bits=256, notes=""):
+        # y_e must be stated for every t >= 1 row (§5), and be null for t == 0.
+        y_e = True if t else None
         return ex.make_record(id=id_, family="bd_sublattice", N_bits=N_bits,
-                              e_bits=N_bits, params={"m": m, "t": t, "delta": delta},
+                              e_bits=N_bits, params={"m": m, "t": t, "delta": delta,
+                                                     "y_e": y_e},
                               dim=9, log2_det=None, backend="flint",
                               margin_bits=1.0, roots_found=0,
                               factor_recovered=False, notes=notes, timestamp=ts)

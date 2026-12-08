@@ -82,12 +82,21 @@ def _build(N, m, t, x_e, y_e):
 
 @register("bd_sublattice")
 def gen_bd(N, e, m, t, delta=None):
-    """BD 1999 Sec. 4 y-shift family, published e-powers (x-shifts only).
+    """The correct BD family: BOTH blocks carry e^(m-k).
+
+    History: this slot used to hold the y_e=False variant (``bd_published``),
+    whose y-shift rows are only multiples of e^k at the true root. That makes
+    its determinant look smaller -- and its HH margin look far better -- while
+    the short vectors never vanish over Z, so nothing can be recovered. Measured
+    2026-12-08: at 512-bit, m=4, t=1, delta=0.26 the broken variant reports
+    margin +222 and recovers nothing, while this one reports margin -26.7 and
+    DOES recover. The published variant lives on as ``bd_published``, where it
+    serves as the negative control it actually is.
 
     Signature (N, e, m, t) is the shared-family contract; ``delta`` is
     accepted and ignored so every variant can be called the same way.
     """
-    return _build(N, m, t, x_e=True, y_e=False)
+    return _build(N, m, t, x_e=True, y_e=True)
 
 
 # The three siblings below are registered too, so repro/e2_bd.py --family can
@@ -147,8 +156,9 @@ def gen_bd_dual(N, e, m, t, delta=None):
 
 
 VARIANTS = {
-    "bd": gen_bd,
-    "briefed": gen_bd_briefed,
+    "bd": gen_bd,                # default: both blocks carry e^(m-k)
+    "published": gen_bd_published,   # negative control: y-columns carry no e
+    "briefed": gen_bd_briefed,       # same family as "bd", kept for the record
     "plain": gen_bd_plain,
     "dual": gen_bd_dual,
 }
@@ -331,8 +341,15 @@ def sublattice_rate(cfg):
 
 VARIANT_EVIDENCE = {
     # exact log2 det / ln N on 1024-bit instances at delta = 0.29, e ~ N.
-    (2, 1): {'bd': 23.39, 'briefed': 27.72, 'plain': 11.83, 'dual': 27.72},
-    (3, 1): {'bd': 54.23, 'briefed': 62.89, 'plain': 25.35, 'dual': 62.89},
-    (3, 2): {'bd': 66.86, 'briefed': 84.19, 'plain': 37.98, 'dual': 89.96},
-    (4, 2): {'bd': 122.65, 'briefed': 151.53, 'plain': 64.88, 'dual': 158.75},
+    # 'bd' is the default family (bd_sublattice = both blocks carry e^(m-k)).
+    # Reproduced by tests/test_family_bd.py::TestDeterminants.
+    (2, 1): {'bd': 27.73, 'published': 23.40, 'plain': 11.85, 'dual': 27.73},
+    (3, 1): {'bd': 62.92, 'published': 54.26, 'plain': 25.37, 'dual': 62.92},
+    (3, 2): {'bd': 84.24, 'published': 66.91, 'plain': 38.02, 'dual': 90.01},
+    (4, 2): {'bd': 151.61, 'published': 122.72, 'plain': 64.96, 'dual': 158.83},
+    # READ THIS BEFORE USING THE TABLE: a SMALLER determinant is not better.
+    # 'plain' and 'published' have the smallest determinants and recover
+    # NOTHING (their short vectors never vanish at the true root); 'bd' has
+    # the largest margin deficit yet is the only family that splits N.
+    # See TestVanishingAtTheRoot and TestRecoveryBoundary.
 }

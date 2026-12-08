@@ -18,9 +18,13 @@ from lattice_search import lattice  # noqa: E402
 
 
 def sample(**over):
+    # params carries y_e because §5 now demands it: true/false whenever t >= 1
+    # (it is the only field that separates the corrected bd_sublattice family
+    # from bd_published), null for t = 0 where no y-shift row exists.
     kw = dict(id="E2-bd-m6-t1", family="rect", N_bits=1024, e_bits=1024,
               dim=3, log2_det=12.5, backend="flint", margin_bits=-1.0,
-              params={"m": 6, "t": 1, "delta": 0.29}, reduce_seconds=0.4,
+              params={"m": 6, "t": 1, "delta": 0.29, "y_e": True},
+              reduce_seconds=0.4,
               roots_found=0, factor_recovered=False,
               g1_manual_det=True, g2_dim_sweep=[20, 40, 80], g3_root=False,
               notes="")

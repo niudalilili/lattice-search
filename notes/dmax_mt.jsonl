@@ -1,0 +1,7 @@
+{"m": 3, "t": 0, "delta_max": 0.2477, "bits": 512, "margin_at": -2.73, "van_at": 6}
+{"m": 3, "t": 1, "delta_max": 0.2609, "bits": 512, "margin_at": -36.27, "van_at": 6}
+{"m": 3, "t": 2, "delta_max": 0.2609, "bits": 512, "margin_at": -104.84, "van_at": 6}
+{"m": 3, "t": 3, "delta_max": 0.2609, "bits": 512, "margin_at": -195.66, "van_at": 6}
+{"m": 4, "t": 0, "delta_max": 0.2477, "bits": 512, "margin_at": -3.89, "van_at": 8}
+{"m": 4, "t": 1, "delta_max": 0.2648, "bits": 512, "margin_at": -30.88, "van_at": 7}
+{"m": 4, "t": 2, "delta_max": 0.2648, "bits": 512, "margin_at": -83.67, "van_at": 7}

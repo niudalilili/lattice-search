@@ -215,6 +215,7 @@ def validate(record) -> list:
             for k in v:
                 if not isinstance(k, str):
                     errors.append(f"params: key {k!r} is not a string")
+            errors.extend(_validate_y_e(v, d.get("notes") or ""))
 
     for section, keys in SECTIONS.items():
         if section not in d:
@@ -304,6 +305,40 @@ def _validate_values(section, v):
 #: reader will trust without re-running anything, so it must carry its receipt.
 CHECK_WORDS = ("recovered", "verified", "checked", "p_bits", "q_bits",
                "factor", "split", "divides", "mod")
+
+
+#: The one field that says which variant of the BD shift family produced a row.
+#: After 2026-12-08 `bd_sublattice` means y_e=True and the no-e variant is
+#: `bd_published`; without this flag two completely different lattices are
+#: indistinguishable in the record (their margins differ by ~85 bits).
+Y_E_KEY = "y_e"
+
+
+def _validate_y_e(params, notes):
+    """t >= 1 must state y_e explicitly; t = 0 must state null and say why."""
+    if Y_E_KEY not in params:
+        # Grandfathered only when there is no y-shift at all AND the row says so;
+        # any t>=1 row without the flag is unreadable and is rejected.
+        t = params.get("t")
+        if t == 0:
+            return ["params: t == 0 rows should carry {}: null plus a note saying "
+                    "'t=0, y_e irrelevant'".format(Y_E_KEY)]
+        return ["params: t >= 1 must carry {}: true or false -- it is the only "
+                "field that tells the corrected bd_sublattice family from "
+                "bd_published".format(Y_E_KEY)]
+    v = params[Y_E_KEY]
+    t = params.get("t")
+    if v is None:
+        if t not in (0, None):
+            return ["params.{}: null is only for t == 0 (no y-shift rows); this "
+                    "row has t={}, so write true or false".format(Y_E_KEY, t)]
+        if "y_e irrelevant" not in (notes or "").lower():
+            return ["params.{}: null needs a note saying 't=0, y_e irrelevant' "
+                    "so a later reader knows the flag was considered".format(Y_E_KEY)]
+        return []
+    if not isinstance(v, bool):
+        return ["params.{}: must be true, false or null, got {!r}".format(Y_E_KEY, v)]
+    return []
 
 
 def _validate_factor_claim(d):

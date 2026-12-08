@@ -40,18 +40,16 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-FAMILY = "bd_sublattice"
-
-
 def _one(job):
     """Worker: one (bits, delta, m, t) cell -> a compact dict."""
-    bits, delta, m, t, seed = job
+    bits, delta, m, t, seed, family = job
     from repro import e2_bd
     t0 = time.time()
     try:
-        res = e2_bd.run_one(FAMILY, bits=bits, delta=delta, m=m, t=t, seed=seed)
+        res = e2_bd.run_one(family, bits=bits, delta=delta, m=m, t=t, seed=seed)
         return {
             "bits": bits, "delta": delta, "m": m, "t": t, "seed": seed,
+            "family": family,
             "dim": res["dim"], "margin": res["margin"], "recovered": bool(res["recovered"]),
             "ok": bool(res["margin"] > 0) if res["margin"] is not None else None,
             "square": res["square"], "reduce_seconds": res["reduce_seconds"],
@@ -61,6 +59,7 @@ def _one(job):
     except Exception as exc:            # noqa: BLE001 - a bad cell must not stop the grid
         return {
             "bits": bits, "delta": delta, "m": m, "t": t, "seed": seed,
+            "family": family,
             "dim": None, "margin": None, "recovered": False, "ok": None,
             "square": None, "reduce_seconds": None, "p_bits": None, "q_bits": None,
             "seconds": round(time.time() - t0, 3),
@@ -69,8 +68,10 @@ def _one(job):
 
 
 def build_grid(bits_list, deltas, m_list, t_list, seed):
-    return [(b, d, m, t, seed) for b in bits_list for m in m_list
-            for t in t_list if t <= m + 1 for d in deltas]
+    """seed may be one int or a list; one cell per (bits, m, t, delta, seed)."""
+    seeds = seed if isinstance(seed, (list, tuple)) else [seed]
+    return [(b, d, m, t, s) for b in bits_list for m in m_list
+            for t in t_list if t <= m + 1 for d in deltas for s in seeds]
 
 
 def rng_delta(lo=0.15, hi=0.30, step=0.005):
@@ -140,7 +141,7 @@ def render_md(rows, frontier, matrix, args, elapsed):
     out.append("")
     out.append("| parameter | value |")
     out.append("|---|---|")
-    out.append("| family | `%s` |" % FAMILY)
+    out.append("| family | `%s` |" % args.family)
     out.append("| bits | %s |" % ", ".join(str(b) for b in args.bits))
     out.append("| delta | %.3f .. %.3f step %.3f |" % (args.delta_lo, args.delta_hi, args.delta_step))
     out.append("| m | %s |" % ", ".join(str(m) for m in args.m))
@@ -212,7 +213,8 @@ def render_md(rows, frontier, matrix, args, elapsed):
 # resumable runner (CPU discipline: <= 2 workers, batches, incremental jsonl)
 # --------------------------------------------------------------------------- #
 def cell_key(r):
-    return "%d|%.3f|%d|%d|%d" % (r["bits"], r["delta"], r["m"], r["t"], r["seed"])
+    return "%d|%.3f|%d|%d|%d|%s" % (r["bits"], r["delta"], r["m"], r["t"],
+                                 r["seed"], r.get("family", ""))
 
 
 def load_jsonl(path):
@@ -236,13 +238,14 @@ def load_jsonl(path):
 def run_batches(jobs, jsonl, workers=2, batch_seconds=45.0, max_batches=None):
     """Run `jobs` in time-boxed batches, appending every cell to `jsonl`.
 
-    Each batch is at most min(workers, 2) processes and stops feeding new cells
-    after `batch_seconds`, so no single call burns a core for minutes. Every
-    finished cell is flushed immediately, which is what makes the run
-    resumable: re-running picks up exactly the cells still missing.
+    Each batch uses at most 2 processes and stops submitting after
+    `batch_seconds`, so no single call ties a core down for minutes. Every
+    finished cell is flushed and fsynced immediately, which is what makes the
+    run resumable: re-running picks up exactly the cells still missing.
     """
     done = load_jsonl(jsonl)
-    todo = [j for j in jobs if cell_key(_job_row(j)) not in done]
+    done_keys = set(done)
+    todo = [j for j in jobs if cell_key(_job_row(j)) not in done_keys]
     print("resume: %d of %d cells already on disk, %d to do"
           % (len(jobs) - len(todo), len(jobs), len(todo)), flush=True)
     os.makedirs(os.path.dirname(jsonl), exist_ok=True)
@@ -250,54 +253,52 @@ def run_batches(jobs, jsonl, workers=2, batch_seconds=45.0, max_batches=None):
     while todo and (max_batches is None or batches < max_batches):
         batches += 1
         t0 = time.time()
-        chunk = todo
         produced = []
         if workers <= 1:
-            for job in chunk:
-                if time.time() - t0 > batch_seconds:
+            for job in todo:
+                if time.time() - t0 > batch_seconds and produced:
                     break
                 produced.append(_one(job))
-            todo = [j for j in chunk if _job_row(j) not in produced]
         else:
             with mp.Pool(workers) as pool:
-                it = pool.imap_unordered(_one, chunk, chunksize=1)
-                submitted = 0
+                it = pool.imap_unordered(_one, todo, chunksize=1)
                 try:
-                    while submitted < len(chunk):
+                    while True:
                         res = next(it)
                         produced.append(res)
-                        submitted += 1
-                        if time.time() - t0 > batch_seconds and submitted >= workers:
+                        if time.time() - t0 > batch_seconds and len(produced) >= workers:
                             break
                 except StopIteration:
                     pass
-                pool.terminate()                   # drop the rest of the batch
-            got = {cell_key(r) for r in produced}
-            todo = [j for j in todo if cell_key(_job_row(j)) not in got]
+                pool.terminate()
+            pool.join()
         with open(jsonl, "a", encoding="utf-8") as fh:
             for r in produced:
                 fh.write(json.dumps(r, sort_keys=True) + "\n")
+                done_keys.add(cell_key(r))
             fh.flush()
             os.fsync(fh.fileno())
+        todo = [j for j in todo if cell_key(_job_row(j)) not in done_keys]
         print("  batch %d: +%d cells (%.1fs), %d left"
               % (batches, len(produced), time.time() - t0, len(todo)), flush=True)
     return load_jsonl(jsonl), len(todo)
 
-
 def _job_row(job):
-    bits, delta, m, t, seed = job
-    return {"bits": bits, "delta": delta, "m": m, "t": t, "seed": seed}
+    bits, delta, m, t, seed, family = job
+    return {"bits": bits, "delta": delta, "m": m, "t": t,
+            "seed": seed, "family": family}
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--family", default="bd_sublattice")
     ap.add_argument("--bits", type=int, nargs="+", default=[512])
     ap.add_argument("--m", type=int, nargs="+", default=[2, 3, 4, 5, 6])
     ap.add_argument("--t", type=int, nargs="+", default=[0, 1, 2])
     ap.add_argument("--delta-lo", type=float, default=0.20)
     ap.add_argument("--delta-hi", type=float, default=0.30)
     ap.add_argument("--delta-step", type=float, default=0.005)
-    ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--seed", type=int, nargs="+", default=[1, 2, 3], help="one or several seeds per cell")
     ap.add_argument("--workers", type=int, default=2, choices=[1, 2],
                     help="CPU discipline: never more than 2")
     ap.add_argument("--batch-seconds", type=float, default=45.0)
@@ -311,7 +312,8 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     deltas = rng_delta(args.delta_lo, args.delta_hi, args.delta_step)
-    jobs = build_grid(args.bits, deltas, args.m, args.t, args.seed)
+    jobs = [(b, d, m, t, s, args.family)
+            for (b, d, m, t, s) in build_grid(args.bits, deltas, args.m, args.t, args.seed)]
     t0 = time.time()
     if args.report_only:
         done, left = load_jsonl(args.resume_jsonl), None
