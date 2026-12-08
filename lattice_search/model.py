@@ -93,7 +93,15 @@ def score(instance: Instance, shifts, m=None) -> Score:
             'the shift set is over-determined (see notes/papers/bd1999.md section 8)')
     if m is None:
         m = max((s.e_power for s in shifts), default=0)
-    cond = _bound.SuccessCondition(dim, log2_abs_det(rows), instance.log2_e, m)
+    log2_det = log2_abs_det(rows)
+    if log2_det == float('-inf'):
+        # A singular square family is worse than a bad one: det = 0 makes
+        # margin = +inf, which reads as 'guaranteed to work'. family_lin hits
+        # exactly this once u = xy-1 is expanded back into (x, y).
+        raise ValueError(
+            f'shift family is singular: {dim}x{dim} matrix has det 0, so no margin exists; '
+            'either the rows are dependent or the monomial basis is wrong for this family')
+    cond = _bound.SuccessCondition(dim, log2_det, instance.log2_e, m)
     return Score(dim, cond.log2_det, cond.margin, cond.ok)
 
 
