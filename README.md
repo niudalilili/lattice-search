@@ -126,6 +126,16 @@ docs/             spec, technical report, environment notes
 
 Every number in this README is traceable to a row in `notes/*.jsonl`.
 
+Code, tests and this README are in English; the analysis notes under `notes/` and `docs/`
+are written in Chinese (they are lab notebook entries, kept verbatim).
+
+Start with:
+
+- [docs/technical-report.md](docs/技术报告-2026-12-08.md) -- the full write-up
+- [notes/why-not-0292.md](notes/why-not-0292.md) -- five independent reasons the ceiling is 0.267
+- [notes/information-delta.md](notes/information-delta.md) -- information buys delta
+- [notes/audit-2026-12-08.md](notes/audit-2026-12-08.md) -- the silent-failure audit that changed the conclusions
+
 ---
 
 ## Reproducing the ceiling claim
