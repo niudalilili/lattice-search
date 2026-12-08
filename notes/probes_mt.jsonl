@@ -64,3 +64,9 @@
 {"m": 5, "t": 1, "delta": 0.25, "dim": 27, "margin": -1.12, "n_vanishing": 8, "n_polys": 8, "recovered": true, "seed": 1, "bits": 512}
 {"m": 5, "t": 1, "delta": 0.275, "dim": 27, "margin": -39.14, "n_vanishing": 0, "n_polys": 8, "recovered": false, "seed": 1, "bits": 512}
 {"m": 5, "t": 1, "delta": 0.2625, "dim": 27, "margin": -19.41, "n_vanishing": 8, "n_polys": 8, "recovered": true, "seed": 1, "bits": 512}
+{"m": 5, "t": 1, "delta": 0.24, "dim": 27, "margin": 15.92, "n_vanishing": 8, "n_polys": 8, "recovered": true, "seed": 1, "bits": 512}
+{"m": 5, "t": 1, "delta": 0.245, "dim": 27, "margin": 7.65, "n_vanishing": 8, "n_polys": 8, "recovered": true, "seed": 1, "bits": 512}
+{"m": 5, "t": 1, "delta": 0.255, "dim": 27, "margin": -8.45, "n_vanishing": 8, "n_polys": 8, "recovered": true, "seed": 1, "bits": 512}
+{"m": 5, "t": 1, "delta": 0.26, "dim": 27, "margin": -15.82, "n_vanishing": 8, "n_polys": 8, "recovered": true, "seed": 1, "bits": 512}
+{"m": 5, "t": 1, "delta": 0.265, "dim": 27, "margin": -24.56, "n_vanishing": 8, "n_polys": 8, "recovered": true, "seed": 1, "bits": 512}
+{"m": 5, "t": 1, "delta": 0.267, "dim": 27, "margin": -28.95, "n_vanishing": 7, "n_polys": 8, "recovered": true, "seed": 1, "bits": 512}

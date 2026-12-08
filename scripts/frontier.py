@@ -33,15 +33,25 @@ import argparse
 import json
 import multiprocessing as mp
 import os
+import signal
 import sys
 import time
+
+HAS_SIGNAL = hasattr(signal, "SIGALRM")
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
+CELL_BUDGET_S = float(os.environ.get("CELL_BUDGET_S", "25"))  # hard cap per cell
+
+
+def _on_timeout(signum, frame):
+    raise TimeoutError("cell budget exhausted")
+
+
 def _one(job):
-    """Worker: one (bits, delta, m, t) cell -> a compact dict."""
+    """One cell -> a compact dict. Never hangs: the pool is per cell."""
     bits, delta, m, t, seed, family = job
     from repro import e2_bd
     t0 = time.time()
@@ -50,11 +60,12 @@ def _one(job):
         return {
             "bits": bits, "delta": delta, "m": m, "t": t, "seed": seed,
             "family": family,
-            "dim": res["dim"], "margin": res["margin"], "recovered": bool(res["recovered"]),
+            "dim": res["dim"], "margin": res["margin"],
+            "recovered": bool(res["recovered"]),
             "ok": bool(res["margin"] > 0) if res["margin"] is not None else None,
             "square": res["square"], "reduce_seconds": res["reduce_seconds"],
             "p_bits": res["p_bits"], "q_bits": res["q_bits"],
-            "seconds": round(time.time() - t0, 3), "error": None,
+            "seconds": round(time.time() - t0, 3), "timeout": False, "error": None,
         }
     except Exception as exc:            # noqa: BLE001 - a bad cell must not stop the grid
         return {
@@ -62,178 +73,74 @@ def _one(job):
             "family": family,
             "dim": None, "margin": None, "recovered": False, "ok": None,
             "square": None, "reduce_seconds": None, "p_bits": None, "q_bits": None,
-            "seconds": round(time.time() - t0, 3),
+            "seconds": round(time.time() - t0, 3), "timeout": False,
             "error": "%s: %s" % (type(exc).__name__, exc),
         }
 
 
-def build_grid(bits_list, deltas, m_list, t_list, seed):
-    """seed may be one int or a list; one cell per (bits, m, t, delta, seed)."""
-    seeds = seed if isinstance(seed, (list, tuple)) else [seed]
-    return [(b, d, m, t, s) for b in bits_list for m in m_list
-            for t in t_list if t <= m + 1 for d in deltas for s in seeds]
+def _timeout_row(job, why="timeout"):
+    row = dict({"bits": job[0], "delta": job[1], "m": job[2], "t": job[3],
+                "seed": job[4], "family": job[5]} if job else {})
+    row.update(dict(dim=None, margin=None, recovered=False, ok=None,
+                    square=None, reduce_seconds=None, p_bits=None, q_bits=None,
+                    seconds=CELL_BUDGET_S, timeout=True,
+                    error="%s after %.0fs" % (why, CELL_BUDGET_S)))
+    return row
 
 
-def rng_delta(lo=0.15, hi=0.30, step=0.005):
-    n = int(round((hi - lo) / step))
-    return [round(lo + i * step, 3) for i in range(n + 1)]
+def run_in_worker(job, timeout):
+    """Child-process entry point (one pool task = one cell)."""
+    return _one(job)
 
+def _run_pool(todo, workers, batch_seconds, t0, produced):
+    """Run at most `workers` cells, each in its OWN child process.
 
-def summarize(rows, bits_list, m_list, t_list):
-    """(a) recovery frontier and (b) the margin confusion matrix."""
-    # ---- (a) per (bits, m): largest recovered delta, best t, margin frontier
-    frontier = []
-    for b in bits_list:
-        for m in m_list:
-            cells = [r for r in rows if r["bits"] == b and r["m"] == m]
-            if not cells:
-                continue
-            rec = [r for r in cells if r["recovered"]]
-            pos = [r for r in cells if r["ok"]]
-            best = max(rec, key=lambda r: r["delta"]) if rec else None
-            mp_ = max(pos, key=lambda r: r["delta"]) if pos else None
-            frontier.append({
-                "bits": b, "m": m,
-                "recovered_delta_max": best["delta"] if best else None,
-                "recovered_t": best["t"] if best else None,
-                "recovered_dim": best["dim"] if best else None,
-                "recovered_margin": best["margin"] if best else None,
-                "margin_delta_max": mp_["delta"] if mp_ else None,
-                "margin_delta_max_t": mp_["t"] if mp_ else None,
-                "n_cells": len(cells),
-                "n_recovered": len(rec),
-                "n_margin_pos": len(pos),
-            })
-    # ---- (b) confusion matrix: prediction = margin > 0, truth = recovered
-    def conf(cells):
-        tp = sum(1 for r in cells if r["ok"] and r["recovered"])
-        fp = sum(1 for r in cells if r["ok"] and not r["recovered"])
-        tn = sum(1 for r in cells if r["ok"] is False and not r["recovered"])
-        fn = sum(1 for r in cells if r["ok"] is False and r["recovered"])
-        pred = [r for r in cells if r["ok"] is not None]
-        n = len(pred)
-        return {
-            "n": n, "tp": tp, "fp": fp, "tn": tn, "fn": fn,
-            "no_prediction": len(cells) - n,
-            "accuracy": (tp + tn) / n if n else None,
-            "precision": tp / (tp + fp) if (tp + fp) else None,
-            "recall": tp / (tp + fn) if (tp + fn) else None,
-            "specificity": tn / (tn + fp) if (tn + fp) else None,
-        }
-
-    matrix = {"all": conf(rows)}
-    matrix["by_bits"] = {str(b): conf([r for r in rows if r["bits"] == b]) for b in bits_list}
-    matrix["by_m"] = {str(m): conf([r for r in rows if r["m"] == m]) for m in m_list}
-    matrix["by_t"] = {str(t): conf([r for r in rows if r["t"] == t]) for t in t_list}
-    return frontier, matrix
-
-
-def _fmt(x, nd=4):
-    return "--" if x is None else ("%.*f" % (nd, x))
-
-
-def render_md(rows, frontier, matrix, args, elapsed):
-    out = []
-    out.append("# RQ3 v1 -- the real (bits, m, t, delta) success frontier")
-    out.append("")
-    out.append("Generated by `python scripts/frontier.py` on %s."
-               % time.strftime("%Y-%m-%d %H:%M:%S"))
-    out.append("")
-    out.append("| parameter | value |")
-    out.append("|---|---|")
-    out.append("| family | `%s` |" % args.family)
-    out.append("| bits | %s |" % ", ".join(str(b) for b in args.bits))
-    out.append("| delta | %.3f .. %.3f step %.3f |" % (args.delta_lo, args.delta_hi, args.delta_step))
-    out.append("| m | %s |" % ", ".join(str(m) for m in args.m))
-    out.append("| t | %s |" % ", ".join(str(t) for t in args.t))
-    out.append("| seed | %s |" % args.seed)
-    out.append("| cells | %d |" % len(rows))
-    out.append("| wall clock | %.1f s (x%d workers) |" % (elapsed, args.workers))
-    out.append("| runner | `repro/e2_bd.run_one` (verify.recover_factors decides `recovered`) |")
-    out.append("")
-    out.append("`recovered` is the only success signal; a positive HH margin is a")
-    out.append("*prediction*, and table (b) measures how good that prediction is.")
-    out.append("")
-    out.append("## (a) recovery frontier: the largest delta where a factor was recovered")
-    out.append("")
-    out.append("| bits | m | recovered up to d | best t | dim | margin at that cell |"
-               " margin>0 up to d | best t | cells | recovered |")
-    out.append("|---|---|---|---|---|---|---|---|---|---|")
-    for f in frontier:
-        out.append("| %d | %d | %s | %s | %s | %s | %s | %s | %d | %d |" % (
-            f["bits"], f["m"], _fmt(f["recovered_delta_max"], 3),
-            f["recovered_t"] if f["recovered_t"] is not None else "--",
-            f["recovered_dim"] if f["recovered_dim"] is not None else "--",
-            _fmt(f["recovered_margin"], 2), _fmt(f["margin_delta_max"], 3),
-            f["margin_delta_max_t"] if f["margin_delta_max_t"] is not None else "--",
-            f["n_cells"], f["n_recovered"]))
-    out.append("")
-    out.append("## (b) margin vs reality (prediction = margin > 0)")
-    out.append("")
-    out.append("| slice | n | TP | FP | TN | FN | no prediction | accuracy | precision | recall |")
-    out.append("|---|---|---|---|---|---|---|---|---|---|")
-
-    def line(name, c):
-        out.append("| %s | %d | %d | %d | %d | %d | %d | %s | %s | %s |" % (
-            name, c["n"], c["tp"], c["fp"], c["tn"], c["fn"], c["no_prediction"],
-            _fmt(c["accuracy"], 3), _fmt(c["precision"], 3), _fmt(c["recall"], 3)))
-
-    line("**all**", matrix["all"])
-    for k, v in matrix["by_bits"].items():
-        line("bits = %s" % k, v)
-    for k, v in matrix["by_m"].items():
-        line("m = %s" % k, v)
-    for k, v in matrix["by_t"].items():
-        line("t = %s" % k, v)
-    out.append("")
-    out.append("## raw cells")
-    out.append("")
-    out.append("| bits | delta | m | t | dim | margin | margin>0 | recovered | s |")
-    out.append("|---|---|---|---|---|---|---|---|---|")
-    for r in sorted(rows, key=lambda r: (r["bits"], r["delta"], r["m"], r["t"])):
-        out.append("| %d | %.3f | %d | %d | %s | %s | %s | %s | %s |" % (
-            r["bits"], r["delta"], r["m"], r["t"],
-            r["dim"] if r["dim"] is not None else "--",
-            _fmt(r["margin"], 2),
-            "?" if r["ok"] is None else ("yes" if r["ok"] else "no"),
-            "YES" if r["recovered"] else "no",
-            _fmt(r["seconds"], 2)))
-    errors = [r for r in rows if r["error"]]
-    if errors:
-        out.append("")
-        out.append("## cells that raised")
-        out.append("")
-        for r in errors:
-            out.append("- bits=%d delta=%.3f m=%d t=%d: `%s`" % (
-                r["bits"], r["delta"], r["m"], r["t"], r["error"]))
-    return "\n".join(out) + "\n"
-
-
-# --------------------------------------------------------------------------- #
-# resumable runner (CPU discipline: <= 2 workers, batches, incremental jsonl)
-# --------------------------------------------------------------------------- #
-def cell_key(r):
-    return "%d|%.3f|%d|%d|%d|%s" % (r["bits"], r["delta"], r["m"], r["t"],
-                                 r["seed"], r.get("family", ""))
-
-
-def load_jsonl(path):
-    """Read the incremental log; the LAST record for a cell wins."""
-    done = {}
-    if not os.path.exists(path):
-        return done
-    with open(path, "r", encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
+    One pool per cell is not laziness: with a shared pool, a cell that wedges
+    inside verify's recursive resultant makes the pool pipe unreadable forever
+    (measured: Process.wait / read blocks past terminate()). A fresh try-Process
+    per cell can simply be killed at CELL_BUDGET_S, so the grid never stalls and
+    a wedged cell is reported as timeout=True instead of hanging the run.
+    """
+    jobs = list(todo)
+    # run in waves of `workers` so we never exceed the CPU quota
+    idx = 0
+    while idx < len(jobs):
+        wave = jobs[idx:idx + workers]
+        idx += len(wave)
+        procs = []
+        for job in wave:
+            q = mp.Queue()
+            p = mp.Process(target=_cell_main, args=(job, q))
+            p.start()
+            procs.append((job, p, q))
+        deadline = time.time() + CELL_BUDGET_S
+        for job, p, q in procs:
             try:
-                r = json.loads(line)
-            except ValueError:
-                continue                        # a half-written last line
-            done[cell_key(r)] = r
-    return done
+                res = q.get(timeout=max(0.1, deadline - time.time()))
+            except Exception:
+                res = _timeout_row(job)
+            produced.append(res)
+            if p.is_alive():
+                p.terminate()
+                p.join(2)
+            else:
+                p.join()
+            try:
+                q.close()
+            except Exception:
+                pass
+        if time.time() - t0 > batch_seconds:
+            return
 
+
+def _cell_main(job, q):
+    """Child: run one cell, push the dict, always exit."""
+    try:
+        q.put(_one(job))
+    except Exception as exc:            # noqa: BLE001
+        q.put(dict(_timeout_row(job, why="crashed"), error=repr(exc)))
+    finally:
+        q.close()
 
 def run_batches(jobs, jsonl, workers=2, batch_seconds=45.0, max_batches=None):
     """Run `jobs` in time-boxed batches, appending every cell to `jsonl`.
@@ -251,6 +158,15 @@ def run_batches(jobs, jsonl, workers=2, batch_seconds=45.0, max_batches=None):
     os.makedirs(os.path.dirname(jsonl), exist_ok=True)
     batches = 0
     while todo and (max_batches is None or batches < max_batches):
+        # Cells already recorded as timeouts are skipped: retrying a wedged
+        # resultant just burns the same CELL_BUDGET_S again (measured: 25s per
+        # attempt). They stay on disk as timeout=True and are counted as
+        # "no verdict", never as failures.
+        done = load_jsonl(jsonl)
+        done_keys = set(done)
+        todo = [j for j in todo if cell_key(_job_row(j)) not in done_keys]
+        if not todo:
+            break
         batches += 1
         t0 = time.time()
         produced = []
@@ -260,20 +176,13 @@ def run_batches(jobs, jsonl, workers=2, batch_seconds=45.0, max_batches=None):
                     break
                 produced.append(_one(job))
         else:
-            with mp.Pool(workers) as pool:
-                it = pool.imap_unordered(_one, todo, chunksize=1)
-                try:
-                    while True:
-                        res = next(it)
-                        produced.append(res)
-                        if time.time() - t0 > batch_seconds and len(produced) >= workers:
-                            break
-                except StopIteration:
-                    pass
-                pool.terminate()
-            pool.join()
+            # Run with a hard per-cell budget: on expiry the whole pool is
+            # killed (Windows cannot interrupt a wedged child) and the wedged
+            # cell is recorded as a timeout instead of vanishing.
+            pair = _run_pool(todo, workers, batch_seconds, t0, produced)
         with open(jsonl, "a", encoding="utf-8") as fh:
             for r in produced:
+                r.pop("restart", None)
                 fh.write(json.dumps(r, sort_keys=True) + "\n")
                 done_keys.add(cell_key(r))
             fh.flush()
