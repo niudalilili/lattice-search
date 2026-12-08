@@ -1,0 +1,32 @@
+{"kind": "analytic", "scenario": "A", "t": 0, "delta_max": 0.26418, "m": 12, "log2N": 1024.0}
+{"kind": "analytic", "scenario": "A", "t": 64, "delta_max": 0.3081, "m": 12, "log2N": 1024.0}
+{"kind": "analytic", "scenario": "A", "t": 128, "delta_max": 0.35202, "m": 12, "log2N": 1024.0}
+{"kind": "analytic", "scenario": "A", "t": 192, "delta_max": 0.39751, "m": 10, "log2N": 1024.0}
+{"kind": "analytic", "scenario": "A", "t": 256, "delta_max": 0.44679, "m": 8, "log2N": 1024.0}
+{"kind": "analytic", "scenario": "A", "t": 384, "delta_max": 0.48, "m": 1, "log2N": 1024.0}
+{"kind": "analytic", "scenario": "A", "t": 512, "delta_max": 0.48, "m": 1, "log2N": 1024.0}
+{"kind": "analytic", "scenario": "B", "t": 0, "delta_max": 0.26418, "m": 12, "log2N": 1024.0}
+{"kind": "analytic", "scenario": "B", "t": 64, "delta_max": 0.32668, "m": 12, "log2N": 1024.0}
+{"kind": "analytic", "scenario": "B", "t": 128, "delta_max": 0.38918, "m": 12, "log2N": 1024.0}
+{"kind": "analytic", "scenario": "B", "t": 192, "delta_max": 0.45168, "m": 12, "log2N": 1024.0}
+{"kind": "analytic", "scenario": "B", "t": 256, "delta_max": 0.48, "m": 7, "log2N": 1024.0}
+{"kind": "analytic", "scenario": "B", "t": 384, "delta_max": 0.48, "m": 4, "log2N": 1024.0}
+{"kind": "analytic", "scenario": "B", "t": 512, "delta_max": 0.48, "m": 1, "log2N": 1024.0}
+{"kind": "analytic", "scenario": "C", "t": 0, "delta_max": 0.26418, "m": 12, "log2N": 1024.0}
+{"kind": "analytic", "scenario": "C", "t": 64, "delta_max": 0.3706, "m": 12, "log2N": 1024.0}
+{"kind": "analytic", "scenario": "C", "t": 128, "delta_max": 0.47702, "m": 12, "log2N": 1024.0}
+{"kind": "analytic", "scenario": "C", "t": 192, "delta_max": 0.48, "m": 3, "log2N": 1024.0}
+{"kind": "analytic", "scenario": "C", "t": 256, "delta_max": 0.48, "m": 1, "log2N": 1024.0}
+{"kind": "analytic", "scenario": "C", "t": 384, "delta_max": 0.48, "m": 1, "log2N": 1024.0}
+{"kind": "analytic", "scenario": "C", "t": 512, "delta_max": 0.48, "m": 1, "log2N": 1024.0}
+{"kind": "measured", "scenario": "A", "t": 128, "delta": 0.354, "m": 6, "t_opt": 3, "dim": 49, "recovered": false, "bits": 256}
+{"kind": "measured", "scenario": "A", "t": 256, "delta": 0.452, "m": 6, "t_opt": 3, "dim": 49, "recovered": false, "bits": 256}
+{"kind": "measured", "scenario": "A", "t": 384, "delta": 0.499, "m": 4, "t_opt": 2, "dim": 25, "recovered": false, "bits": 256}
+{"kind": "measured", "scenario": "A", "t": 128, "delta": 0.354, "m": 6, "t_opt": 3, "dim": 49, "recovered": false, "factors_of_Nprime": false, "bits": 256}
+{"kind": "measured", "scenario": "A", "t": 128, "delta": 0.354, "m": 6, "t_opt": 3, "dim": 49, "recovered": false, "factors_of_Nprime": false, "bits": 256}
+{"kind": "measured", "scenario": "A", "t": 128, "delta": 0.354, "m": 6, "t_opt": 3, "dim": 49, "recovered": false, "factors_of_Nprime": false, "bits": 256}
+{"kind": "dmax", "scenario": "A", "t": 0, "delta_max": 0.2695, "bits": 512, "m": 4, "t_opt": 1, "seed": 5, "probes": 8}
+{"kind": "dmax", "scenario": "A", "t": 32, "delta_max": 0.308, "bits": 512, "m": 4, "t_opt": 1, "seed": 5, "probes": 8}
+{"kind": "dmax", "scenario": "A", "t": 64, "delta_max": 0.3466, "bits": 512, "m": 4, "t_opt": 1, "seed": 5, "probes": 8}
+{"kind": "dmax", "scenario": "A", "t": 96, "delta_max": 0.3903, "bits": 512, "m": 4, "t_opt": 1, "seed": 5, "probes": 8}
+{"kind": "dmax", "scenario": "A", "t": 128, "delta_max": 0.435, "bits": 512, "m": 4, "t_opt": 1, "seed": 5, "probes": 8}

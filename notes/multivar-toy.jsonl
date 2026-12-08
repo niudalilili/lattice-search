@@ -1,0 +1,5 @@
+{"id": "E5-uni-m2", "toy": "univariate x^2+c mod M", "M_bits": 60, "m": 2, "dim": 6, "log2_det": 707.571, "margin": -0.882, "roots": [[-1234567], [1234567]], "expected": [[-1234567], [1234567]], "match": true, "seconds": 0.0393}
+{"id": "E5-uni-m3", "toy": "univariate x^2+c mod M", "M_bits": 60, "m": 3, "dim": 8, "log2_det": 1368.634, "margin": 5.055, "roots": [[-1234567], [1234567]], "expected": [[-1234567], [1234567]], "match": true, "seconds": 0.001}
+{"id": "E5-uni-m4", "toy": "univariate x^2+c mod M", "M_bits": 60, "m": 4, "dim": 10, "log2_det": 2242.301, "margin": 11.038, "roots": [[-1234567], [1234567]], "expected": [[-1234567], [1234567]], "match": true, "seconds": 0.0012}
+{"id": "E5-implicit-factor", "toy": "implicit factorisation (x+P0)(y+Q0)=N", "N_bits": 79, "brute_roots": [[12069, 35539]], "expected": [[12069, 35539]], "match": true, "seconds": 0.0201}
+{"id": "E5-implicit-lattice", "dim": 20, "monomials": 20, "square": true, "log2_det": 2357.649, "short_vectors_vanishing_at_root": 8, "of": 8, "root": [12069, 35539, 428920191], "seconds": 0.0038}

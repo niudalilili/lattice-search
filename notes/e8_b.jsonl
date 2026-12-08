@@ -1,0 +1,15 @@
+{"analytic": 53.086, "bits": 512, "delta": 0.2, "dx": 0, "dy": 0.0, "m": 4, "recovered": true, "root_inside": true, "seconds": 1.43, "seed": 1, "t": 1, "x_bits": 102.0, "y_bits": 257.4499042148735}
+{"analytic": -0.174, "bits": 512, "delta": 0.24, "dx": 0, "dy": 0.0, "m": 4, "recovered": true, "root_inside": true, "seconds": 0.17, "seed": 1, "t": 1, "x_bits": 122.0, "y_bits": 257.3596829715987}
+{"analytic": -11.558, "bits": 512, "delta": 0.25, "dx": 0, "dy": 0.0, "m": 4, "recovered": true, "root_inside": true, "seconds": 0.17, "seed": 1, "t": 1, "x_bits": 128.0, "y_bits": 257.4499042148735}
+{"analytic": -18.659, "bits": 512, "delta": 0.255, "dx": 0, "dy": 0.0, "m": 4, "recovered": true, "root_inside": true, "seconds": 0.2, "seed": 1, "t": 1, "x_bits": 130.0, "y_bits": 257.3596829715987}
+{"analytic": -23.365, "bits": 512, "delta": 0.26, "dx": 0, "dy": 0.0, "m": 4, "recovered": true, "root_inside": true, "seconds": 0.18, "seed": 1, "t": 1, "x_bits": 133.0, "y_bits": 257.3596829715987}
+{"analytic": -26.919, "bits": 512, "delta": 0.2625, "dx": 0, "dy": 0.0, "m": 4, "recovered": true, "root_inside": true, "seconds": 0.18, "seed": 1, "t": 1, "x_bits": 134.0, "y_bits": 257.3596829715987}
+{"analytic": -31.73, "bits": 512, "delta": 0.265, "dx": 0, "dy": 0.0, "m": 4, "recovered": true, "root_inside": true, "seconds": 0.2, "seed": 1, "t": 1, "x_bits": 135.0, "y_bits": 257.3596829715987}
+{"analytic": -34.536, "bits": 512, "delta": 0.266, "dx": 0, "dy": 0.0, "m": 4, "recovered": false, "root_inside": true, "seconds": 28.26, "seed": 1, "t": 1, "x_bits": 136.0, "y_bits": 257.7314981282716}
+{"analytic": -35.814, "bits": 512, "delta": 0.267, "dx": 0, "dy": 0.0, "m": 4, "recovered": false, "root_inside": true, "seconds": 27.22, "seed": 1, "t": 1, "x_bits": 136.0, "y_bits": 257.7314981282716}
+{"analytic": -34.014, "bits": 512, "delta": 0.268, "dx": 0, "dy": 0.0, "m": 4, "recovered": false, "root_inside": true, "seconds": 28.11, "seed": 1, "t": 1, "x_bits": 137.0, "y_bits": 257.3596829715987}
+{"analytic": -36.252, "bits": 512, "delta": 0.27, "dx": 0, "dy": 0.0, "m": 4, "recovered": false, "root_inside": true, "seconds": 24.81, "seed": 1, "t": 1, "x_bits": 138.0, "y_bits": 257.3596829715987}
+{"analytic": -43.555, "bits": 512, "delta": 0.275, "dx": 0, "dy": 0.0, "m": 4, "recovered": false, "root_inside": true, "seconds": 12.08, "seed": 1, "t": 1, "x_bits": 140.0, "y_bits": 257.3596829715987}
+{"analytic": -32.368, "bits": 512, "delta": 0.2655, "dx": 0, "dy": 0.0, "m": 4, "recovered": true, "root_inside": true, "seconds": 0.17, "seed": 1, "t": 1, "x_bits": 135.0, "y_bits": 257.3596829715987}
+{"analytic": -34.152, "bits": 512, "delta": 0.2657, "dx": 0, "dy": 0.0, "m": 4, "recovered": false, "root_inside": true, "seconds": 14.24, "seed": 1, "t": 1, "x_bits": 136.0, "y_bits": 257.7314981282716}
+{"analytic": -34.28, "bits": 512, "delta": 0.2658, "dx": 0, "dy": 0.0, "m": 4, "recovered": false, "root_inside": true, "seconds": 26.24, "seed": 1, "t": 1, "x_bits": 136.0, "y_bits": 257.7314981282716}
