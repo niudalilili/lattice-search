@@ -1,0 +1,4 @@
+  m=6 d=0.2 dim=35 margin=  +106.2 recovered=True
+  m=6 d=0.24 dim=35 margin=   +28.9 recovered=True
+  m=6 d=0.26 dim=35 margin=   -11.4 recovered=True
+  m=6 d=0.267 dim=35 margin=   -22.2 recovered=True

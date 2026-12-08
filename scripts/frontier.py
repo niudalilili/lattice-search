@@ -384,19 +384,48 @@ def render_v2(rows, args, elapsed, missing):
     w("")
     w("## (c) the counter-intuitive line")
     w("")
-    base = {m: min([r["margin"] for r in rows if r["m"] == m and r["t"] == 0
-                    and r["recovered"]], default=None) for m in args.m}
-    with_t = [r for r in rows if r["t"] == 1 and r["recovered"]]
-    worst = min(with_t, key=lambda r: r["margin"]) if with_t else None
-    w("**Turning y-shifts on makes the HH margin MORE negative while making the")
-    w("attack reach FURTHER.**  With t = 0 the last recovering cell sits at margin")
-    w(">= %.1f bits; with t = 1 factors are still recovered at delta = %.4f with"
-      % (min(v for v in base.values() if v is not None) if any(base.values()) else 0.0,
-         worst["delta"] if worst else float("nan")))
-    w("margin = %.1f bits. The margin is therefore not a gate at all in this")
-    w("regime: the boundary is set by the n_vanishing phase transition (do the")
-    w("short vectors stop vanishing at the root?), which the HH inequality does")
-    w("not model.")
+    t1 = [r for r in rows if r["t"] == 1 and r["recovered"]]
+    t0 = [r for r in rows if r["t"] == 0 and r["recovered"]]
+    if t0 and t1:
+        d0 = max(t0, key=lambda r: r["delta"])
+        w0 = min(t0, key=lambda r: r["margin"])
+        d1 = max(t1, key=lambda r: r["delta"])
+        w1 = min(t1, key=lambda r: r["margin"])
+        msg = ("**Turning y-shifts on makes the HH margin MORE negative while "
+               "making the attack reach FURTHER.**  At t = 0 the deepest recovery "
+               "is delta = %.4f (margin %+.1f bits) and no t = 0 cell survives a "
+               "margin below %.1f bits. With t = 1 recovery goes on to "
+               "delta = %.4f at margin %+.1f bits, and the worst recovering t = 1 "
+               "cell sits at %.1f bits -- %.0f bits more negative than anything "
+               "t = 0 ever survives -- yet it succeeds. The margin is not a gate "
+               "here: the boundary is the n_vanishing phase transition (do the "
+               "short vectors stop vanishing at the root?), which the HH "
+               "inequality does not model.")
+        w(msg % (d0["delta"], d0["margin"], min(r["margin"] for r in t0),
+                 d1["delta"], d1["margin"], w1["margin"],
+                 abs(w1["margin"] - min(r["margin"] for r in t0))))
+    w("## (d) seed flip: the attack is probabilistic")
+    w("")
+    flip = {}
+    for r in rows:
+        flip.setdefault((r["m"], r["t"], round(r["delta"], 4)), []).append(r["recovered"])
+    both = sorted(k for k, v in flip.items() if len(set(v)) > 1)
+    if both:
+        w("Cells where the two seeds disagree: %d of %d (one recovered, one did not)."
+          % (len(both), len(flip)))
+        w("")
+        w("| m | t | delta |" + " | ".join("seed %d" % s for s in args.seed) + " |")
+        w("|---|---|---|" + "---|" * len(args.seed))
+        for m, t, d in both:
+            vals = flip[(m, t, d)]
+            w("| %d | %d | %.4f | %s |" % (m, t, d,
+                                         " | ".join("YES" if v else "no" for v in vals)))
+        w("")
+        w("> The boundary column above takes _any_ seed, so those rows mark the")
+        w("> optimistic edge of a band rather than a sharp line. A single seed would")
+        w("> have printed a boundary that moves a grid step between instances.")
+    else:
+        w("The two seeds agree on every cell: no seed flip at this grid resolution.")
     w("")
     w("## raw cells")
     w("")
