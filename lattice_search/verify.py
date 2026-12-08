@@ -66,6 +66,18 @@ COPPERSMITH_X0_BOUND = 0.5
 # 1. vector -> polynomial
 # ---------------------------------------------------------------------------
 
+#: How many short vectors enter the pairwise cofactor/resultant search. The cost
+#: grows with the product of the two polynomials' degrees, and longer vectors give
+#: the least independent polynomials, so pairing beyond this index is wasted work.
+#: 8 was enough for every experiment up to dim 120; raise it only together with
+#: max_resultant_degree, and re-check the time budget when you do.
+MAX_PAIR_POLYS = 8
+
+#: Filled by recover_from_polys so an experiment record can say what happened
+#: (paired / cofactors / skipped) instead of only 'no factor'.
+LAST_RECOVERY_STATS = {}
+
+
 def poly_from_vector(vec, monos, X, Y, strict=True):
     """Undo the X^i * Y^j scaling of one lattice row.
 
@@ -541,16 +553,23 @@ def _via_common_factor_split(polys, instance):
     if g is None:
         return None
     gd = _poly_from_sympy(g, x, y)
-    cof = []
-    for h in polys[:8]:
+    cof, skipped = [], 0
+    for h in polys[:MAX_PAIR_POLYS]:
         try:
             q = sp.cancel(sp.Poly(_to_sympy_expr(h, x, y), x, y).as_expr() / g.as_expr())
             qp = sp.Poly(q, x, y)
             if qp.total_degree() < 0:
+                skipped += 1
                 continue
             cof.append(_poly_from_sympy(qp, x, y))
         except Exception:
+            # Counted, not ignored: 'all cofactors blew up' and 'the lattice gave
+            # nothing' are different failures, and only the count tells them apart.
+            skipped += 1
             continue
+    LAST_RECOVERY_STATS.update(polys=len(polys),
+                               paired=min(len(polys), MAX_PAIR_POLYS),
+                               cofactors=len(cof), skipped=skipped)
     cof = [c for c in cof if c]
     if len(cof) < 2:
         # Only one cofactor: fall back to reading y0 straight off the common

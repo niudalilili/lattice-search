@@ -10,11 +10,22 @@ __all__ = ['reduce_basis', 'available_backends', 'flint_available']
 
 
 def flint_available():
+    """True iff python-flint imports.
+
+    A missing FLINT is a normal, supported state (the pure-Python reference takes
+    over). A FLINT that is installed but fails to import is NOT the same thing:
+    silently falling back would run every experiment ~100x slower and time out,
+    which is indistinguishable from 'the attack failed'. So raise in that case.
+    """
     try:
         import flint  # noqa: F401
         return True
-    except Exception:
+    except ImportError:
         return False
+    except Exception as exc:
+        raise RuntimeError(
+            'python-flint is installed but failed to import; refusing to fall back '
+            f'to the slow pure-Python backend silently: {exc!r}') from exc
 
 
 def available_backends():

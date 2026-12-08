@@ -19,20 +19,32 @@ def register(name):
 
 def generate(family, N, e, **params):
     if family not in FAMILIES:
-        raise KeyError(f'unknown family {family!r}; available: {sorted(FAMILIES)}')
+        detail = ''
+        if _IMPORT_ERRORS:
+            detail = '; family modules that failed to import: ' + ', '.join(
+                f'{k}: {v!r}' for k, v in sorted(_IMPORT_ERRORS.items()))
+        raise KeyError(f'unknown family {family!r}; available: {sorted(FAMILIES)}{detail}')
     return FAMILIES[family](N, e, **params)
 
 
 # --- registrations (each module self-registers on import) ---
-try:
-    from . import family_rect  # noqa: F401
-except ImportError:
-    pass
-try:
-    from . import family_bd  # noqa: F401
-except ImportError:
-    pass
-try:
-    from . import family_hm  # noqa: F401
-except ImportError:
-    pass
+#
+# A bare `except ImportError: pass` here is a silent-failure magnet: if a family
+# module raises for any reason, the registry stays empty and generate() reports
+# only 'unknown family', which looks like a caller mistake rather than a broken
+# module. That is exactly how the bd_sublattice/bd_published mix-up stayed hidden.
+# Keep the errors and surface them together with the KeyError.
+_IMPORT_ERRORS = {}
+
+
+def _load(name):
+    try:
+        __import__('lattice_search.' + name, fromlist=[name])
+    except ImportError as exc:      # genuinely absent: fine, it is optional
+        _IMPORT_ERRORS[name] = exc
+    except Exception as exc:        # present but broken: must not be swallowed
+        _IMPORT_ERRORS[name] = exc
+
+
+for _name in ('family_rect', 'family_bd', 'family_hm'):
+    _load(_name)
