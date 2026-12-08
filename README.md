@@ -6,7 +6,8 @@ attacks actually reach.**
 
 **一个用于 RSA 小私钥攻击（Coppersmith / Boneh–Durfee）的可复现构造搜索框架，以及「经典格攻击到底能打多远」的实测答案。**
 
-![tests](https://img.shields.io/badge/tests-441%20passing-brightgreen)
+[![tests](https://github.com/niudalilili/lattice-search/actions/workflows/tests.yml/badge.svg)](https://github.com/niudalilili/lattice-search/actions/workflows/tests.yml)
+![unit tests](https://img.shields.io/badge/unit%20tests-441-brightgreen)
 ![python](https://img.shields.io/badge/python-3.11%2B-blue)
 ![license](https://img.shields.io/badge/license-MIT-lightgrey)
 
