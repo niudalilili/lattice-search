@@ -1,0 +1,6 @@
+# runtime dependencies (verified on Windows 11 / Python 3.13)
+# see env/requirements-lock.txt for the exact pinned set used by the authors
+python-flint>=0.9
+sympy>=1.12
+gmpy2>=2.2
+numpy>=1.26

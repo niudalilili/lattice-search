@@ -10,6 +10,7 @@ attacks actually reach.**
 ![unit tests](https://img.shields.io/badge/unit%20tests-441-brightgreen)
 ![python](https://img.shields.io/badge/python-3.11%2B-blue)
 ![license](https://img.shields.io/badge/license-MIT-lightgrey)
+![release](https://img.shields.io/github/v/release/niudalilili/lattice-search)
 
 [English](#english) · [简体中文](#中文)
 
@@ -57,7 +58,9 @@ probabilistic, `delta >= 0.250` fails for every seed.
 ### Quick start
 
 ```bash
-pip install python-flint sympy gmpy2 numpy
+git clone https://github.com/niudalilili/lattice-search.git
+cd lattice-search
+pip install -r requirements.txt        # or: pip install -e .
 python scripts/check_env.py            # environment probe (LLL + resultant micro-benchmarks)
 python -m unittest discover -s tests   # 441 tests
 ```
@@ -132,7 +135,9 @@ verbatim in Chinese (lab notebook entries).
 
 Start with:
 
+- [docs/](docs/README.md) -- documentation index / 文档索引
 - [docs/technical-report.md](docs/技术报告-2026-12-08.md) -- the full write-up
+- [CHANGELOG.md](CHANGELOG.md) -- what is in this release
 - [notes/why-not-0292.md](notes/why-not-0292.md) -- five independent reasons the ceiling is 0.267
 - [notes/information-delta.md](notes/information-delta.md) -- information buys delta
 - [notes/audit-2026-12-08.md](notes/audit-2026-12-08.md) -- the silent-failure audit
@@ -194,7 +199,9 @@ RSA 小私钥（`d` 小）攻击用移位多项式 `x^i y^j f^k e^(m-k)` 建格�
 ### 快速开始
 
 ```bash
-pip install python-flint sympy gmpy2 numpy
+git clone https://github.com/niudalilili/lattice-search.git
+cd lattice-search
+pip install -r requirements.txt        # 或 pip install -e .
 python scripts/check_env.py            # 环境自检（LLL 与 resultant 的微小基准）
 python -m unittest discover -s tests   # 441 项测试
 ```
