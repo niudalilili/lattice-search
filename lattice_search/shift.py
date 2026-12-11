@@ -5,9 +5,44 @@ registered here, so the interface in docs/施工文档.md §4.6 stays exactly on
 """
 from .model import Shift
 
-__all__ = ['FAMILIES', 'generate', 'register']
+__all__ = ['FAMILIES', 'FAMILY_META', 'generate', 'register', 'metadata']
 
 FAMILIES = {}
+
+#: Human-auditable classification. Missing entries are treated as
+#: "experimental, no literature claim" rather than assumed canonical.
+FAMILY_META = {
+    'rect': ('x', 'x-shift only baseline', 'experimental'),
+    'bd_sublattice': ('x,y', 'deprecated alias of custom_all_yshift_e',
+                      'deprecated'),
+    'custom_all_yshift_e': ('x,y', 'all-k y shifts, both blocks carry e',
+                            'experimental'),
+    'custom_all_yshift_noe': ('x,y', 'all-k y shifts, no e on y block',
+                              'negative-control'),
+    'bd_published': ('x,y', 'deprecated alias of custom_all_yshift_noe',
+                     'deprecated'),
+    'bd_briefed': ('x,y', 'deprecated alias of custom_all_yshift_e',
+                   'deprecated'),
+    'bd_plain': ('x,y', 'no e powers anywhere', 'negative-control'),
+    'bd_dual': ('x,y', 'split y-shift e powers', 'experimental'),
+    'bd_std_restricted': ('x,y', 'candidate restricted-k BD row set',
+                          'candidate'),
+    'bd_trim': ('x,y', 'lane trimming experiment', 'experimental'),
+    'lin': ('x,y', 'linearisation negative control', 'negative-control'),
+    'hm_xy_expanded': ('x,y', 'T=1+xy expanded candidate', 'candidate'),
+    'hm_legacy_1plusy': ('x,y', 'historical T=1+y control', 'deprecated'),
+    'unravelled': ('x,y', 'deprecated alias of hm_legacy_1plusy',
+                   'deprecated'),
+}
+
+
+def metadata(name):
+    """(variables, description, status) for a registered family."""
+    if name not in FAMILIES:
+        raise KeyError(name)
+    return FAMILY_META.get(
+        name, (('u', 'x', 'y') if name == 'hm_uxy_unravelled' else ('x', 'y'),
+               'experimental family; no literature claim', 'experimental'))
 
 
 def register(name):
@@ -46,5 +81,6 @@ def _load(name):
         _IMPORT_ERRORS[name] = exc
 
 
-for _name in ('family_rect', 'family_bd', 'family_hm'):
+for _name in ('family_rect', 'family_bd', 'family_hm',
+              'family_lin', 'family_trim'):
     _load(_name)

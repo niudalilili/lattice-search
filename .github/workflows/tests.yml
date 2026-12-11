@@ -23,14 +23,16 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Install dependencies
+      - name: Install locked dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install python-flint sympy gmpy2 numpy
+          python -m pip install --index-url https://pypi.org/simple -r env/requirements-lock.txt
       - name: Environment probe
-        run: python scripts/check_env.py || true
+        run: python scripts/check_env.py
       - name: Unit tests
         run: python -m unittest discover -s tests
+      - name: Legacy record schema
+        run: python scripts/check_records.py notes/experiments.jsonl --strict
       - name: Headline reproduction (1024-bit, delta=0.265)
         run: |
           python repro/e2_bd.py --family bd_sublattice --bits 1024 --delta 0.265 --m 4 --t 1 --no-record

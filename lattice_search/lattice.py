@@ -7,8 +7,12 @@ Two invariants guard this module (both were violated once, hence documented):
      thousands of bits and the product underflows to -0.0 long before dim 25.
 """
 import math
+from dataclasses import dataclass
 
-__all__ = ['build_matrix', 'log2_abs_det', 'log2_int', 'SuccessCondition']
+__all__ = [
+    'BasisInfo', 'build_matrix', 'analyze_basis', 'log2_abs_det',
+    'log2_covolume_gram', 'log2_lattice_det', 'log2_int', 'SuccessCondition',
+]
 
 
 def build_matrix(shifts, X, Y):
@@ -35,6 +39,153 @@ def log2_int(x):
         return math.log2(x)
     shift = b - 64
     return shift + math.log2(x >> shift)
+
+
+@dataclass(frozen=True)
+class BasisInfo:
+    """Shape, exact rank and determinant convention of a row basis.
+
+    A set of ``r`` independent rows in ``Z^k`` is a valid rank-``r`` lattice even
+    when ``r < k``. Only rank deficiency is fatal. This distinction is kept in
+    one place so model/backends/experiment cannot disagree about it again.
+    """
+
+    rows: int
+    cols: int
+    rank: int
+    kind: str          # square_full | rect_full_row_rank | rank_deficient
+    det_kind: str      # det | gram | none
+    log2_det: float
+
+    @property
+    def usable(self) -> bool:
+        """True when the rows define a full-row-rank lattice."""
+        return self.kind != 'rank_deficient'
+
+    @property
+    def dim(self) -> int:
+        """Lattice dimension: the number of independent rows."""
+        return self.rank
+
+
+def _matrix_shape(M):
+    """Validate a rectangular integer matrix and return (rows, cols)."""
+    n = len(M)
+    if n == 0:
+        return 0, 0
+    cols = len(M[0])
+    if any(len(row) != cols for row in M):
+        raise ValueError('ragged matrix')
+    return n, cols
+
+
+def _rank_exact(M):
+    """Exact rank, FLINT first and an integer elimination fallback second."""
+    n, cols = _matrix_shape(M)
+    if n == 0 or cols == 0:
+        return 0
+    try:
+        from flint import fmpz_mat
+        return int(fmpz_mat([[int(x) for x in row] for row in M]).rank())
+    except ImportError:
+        pass
+
+    a = [[int(x) for x in row] for row in M]
+    rank = 0
+    for col in range(cols):
+        pivot = next((r for r in range(rank, n) if a[r][col]), None)
+        if pivot is None:
+            continue
+        if pivot != rank:
+            a[rank], a[pivot] = a[pivot], a[rank]
+        prow = a[rank]
+        pval = prow[col]
+        for r in range(rank + 1, n):
+            if not a[r][col]:
+                continue
+            val = a[r][col]
+            # Integer row operation pval*row_r - val*row_p: clears this column
+            # and preserves the row lattice up to a nonzero integer factor.
+            a[r] = [pval * x - val * y for x, y in zip(a[r], prow)]
+        rank += 1
+        if rank == n:
+            break
+    return rank
+
+
+def _gram_matrix(M):
+    """Exact Gram matrix M M^T."""
+    rows = [[int(x) for x in row] for row in M]
+    return [[sum(a * b for a, b in zip(ri, rj)) for rj in rows] for ri in rows]
+
+
+def _det_bareiss_square(M):
+    """Exact integer determinant by fraction-free Bareiss elimination."""
+    n = len(M)
+    if n == 0:
+        return 1
+    a = [[int(x) for x in row] for row in M]
+    prev = 1
+    sign = 1
+    for k in range(n - 1):
+        if a[k][k] == 0:
+            swap = next((r for r in range(k + 1, n) if a[r][k]), None)
+            if swap is None:
+                return 0
+            a[k], a[swap] = a[swap], a[k]
+            sign = -sign
+        pivot = a[k][k]
+        for i in range(k + 1, n):
+            aik = a[i][k]
+            for j in range(k + 1, n):
+                a[i][j] = (a[i][j] * pivot - aik * a[k][j]) // prev
+        prev = pivot
+    return sign * a[n - 1][n - 1]
+
+
+def log2_covolume_gram(M):
+    """log2 sqrt(det(M M^T)) for a full-row-rank rectangular basis.
+
+    The Gram determinant is the squared covolume of the row lattice. It is the
+    determinant that enters the Howgrave-Graham/LLL bound when rows < columns.
+    """
+    n, cols = _matrix_shape(M)
+    if n == 0:
+        return float('-inf')
+    if n > cols:
+        raise ValueError(
+            f'{n} rows cannot be independent in R^{cols}')
+    gram = _gram_matrix(M)
+    try:
+        from flint import fmpz_mat
+        det = int(fmpz_mat(gram).det())
+    except ImportError:
+        det = _det_bareiss_square(gram)
+    if det <= 0:
+        return float('-inf')
+    return 0.5 * log2_int(det)
+
+
+def analyze_basis(M):
+    """Classify a row matrix and compute its exact log2 determinant/covolume.
+
+    ``rect_full_row_rank`` is a valid lattice basis, not an error. Only
+    ``rank_deficient`` is unusable. This is deliberately independent of the
+    Shift/family layer.
+    """
+    n, cols = _matrix_shape(M)
+    rank = _rank_exact(M)
+    if n == 0 or rank == 0 or rank < n:
+        return BasisInfo(n, cols, rank, 'rank_deficient', 'none', float('-inf'))
+    if n == cols:
+        return BasisInfo(n, cols, rank, 'square_full', 'det', log2_abs_det(M))
+    return BasisInfo(
+        n, cols, rank, 'rect_full_row_rank', 'gram', log2_covolume_gram(M))
+
+
+def log2_lattice_det(M):
+    """log2 determinant of the row lattice, dispatching square/rectangular."""
+    return analyze_basis(M).log2_det
 
 
 def log2_abs_det(M):

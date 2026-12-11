@@ -1,41 +1,17 @@
-"""Herrmann-May unravelled linearisation of the Boneh-Durfee polynomial.
+"""Herrmann-May-style shift families, split into auditable variants.
 
-Construction (Herrmann-May 2010 and the form used by every public BD script):
-replace x*y by the new variable u
+History: the old module described ``T = 1 + xy`` but built ``T = 1 + y``. The
+tests reused the same generator, so they could not detect the mismatch. Both
+objects are now explicit:
 
-    u = x*y + 1
+* ``hm_xy_expanded``  -- T = 1 + xy, expanded in (x, y);
+* ``hm_legacy_1plusy`` -- the old T = 1 + y control, kept only for regression;
+* ``hm_uxy_unravelled`` -- a separate three-variable representation in
+  :mod:`lattice_search.hm_unravelled`.
 
-so that x*(N + 1 - y) = x*u - x, and build the lattice from
-
-    T = x*y + 1      (carries no power of e)
-    row = (f * T)^k * x^i * y^j * e^(m-k)
-
-f contributes the powers of e (f = 0 mod e at the root), T the linearisation.
-At the true root every row is a multiple of e^m, so the HH precondition holds
-line by line -- verified in tests/test_family_hm.py.
-
-WHAT THIS FAMILY IS, MEASURED (512-bit unless stated, exact FLINT):
-
-    m   rows  cols  rank
-    3    20    28    20
-    4    35    47    34
-    5    56    71    52
-
-  * It is NOT square, at any (m, t) tested: the triangle i + j <= m - k
-    leaves more monomials than rows (cols - rows = 7, 12, 15 at m = 3, 4, 5).
-    Enlarging the row set to the full rectangle 0 <= i, j <= m-k does not help
-    either: square in count but rank deficient (rows 14/30/55 vs rank
-    13/25/41 at m = 2/3/4), because T = 1 + xy is redundant with the row
-    two degrees lower (the k = 1, i = j = 0 row is inside the span of the
-    k = 0 block once m >= 4).
-  * Therefore there is no delta_max to report for this family: no lattice
-    basis, no determinant, no bound.  "Not measured" is the honest entry.
-  * The rank of the block (52 at m = 5) is about twice the BD dimension (27):
-    linearisation buys rows, not a better determinant.
-  * Relation to BD: the row set is genuinely different (every (f*T)^k row
-    spans an ordinary f^k row plus its u-shifted copy) but, after the rank
-    drop, it generates the same sub-module as the BD x-shifts; the extra rows
-    replace BD's t-parametrised y-shifts.
+None of these is claimed to be a literature reproduction (L3). A family is
+called HM only when its row set is aligned with the paper/reference
+implementation and survives the evidence gates in ``docs/CLAIMS.md``.
 """
 from __future__ import annotations
 
@@ -44,53 +20,70 @@ from .bound import rsa_key_poly
 from .model import Shift
 from .shift import register
 
-__all__ = ["gen", "gen_rectangle", "counts", "row_set"]
+__all__ = [
+    "gen_expanded", "gen_legacy_1plusy", "gen_rectangle",
+    "row_set", "counts", "T_EXPANDED", "T_LEGACY",
+]
 
-
-def _fT(N, m):
-    f = rsa_key_poly(N)
-    T = {(0, 0): 1, (0, 1): 1}          # T = 1 + y  (variable u)
-    out = [{(0, 0): 1}] + [P.pow(P.mul(f, T), k) for k in range(1, m + 1)]
-    return out
+T_EXPANDED = {(0, 0): 1, (1, 1): 1}   # 1 + xy
+T_LEGACY = {(0, 0): 1, (0, 1): 1}     # 1 + y, the historical mismatch
 
 
 def row_set(m):
-    """(k, i, j) triples of the unravelled triangle i + j <= m - k."""
+    """(k, i, j) triples of the triangle i + j <= m - k."""
     return [(k, i, j) for k in range(m + 1)
             for i in range(m - k + 1) for j in range(m - k + 1 - i)]
 
 
-def counts(m):
-    """(rows, cols) -- MEASURED shape, not a formula.
+def _rows(N, m, t_poly, rectangle=False):
+    f = rsa_key_poly(N)
+    base = P.mul(f, t_poly)
+    powers = [{(0, 0): 1}]
+    for _k in range(1, m + 1):
+        powers.append(P.mul(powers[-1], base))
+    out = []
+    for k in range(m + 1):
+        pe = m - k
+        if rectangle:
+            ij = [(i, j) for i in range(m - k + 1) for j in range(m - k + 1)]
+        else:
+            ij = [(i, j) for i in range(m - k + 1)
+                  for j in range(m - k + 1 - i)]
+        for i, j in ij:
+            out.append(Shift(P.mul_mono(powers[k], i, j), pe, "fT"))
+    return out
 
-    The monomial set is not a rectangle or a triangle with a simple closed
-    form: (1 + x*y)^k x^i y^j adds the rectangle [i, i+k] x [j, j+k], and
-    a union of shifted squares gives a staircase.  For m <= 5 the values
-    are
-        m : rows / cols (triangle)   rows / cols (rectangle)
-        2 : 10 / 14                  14 / 16
-        3 : 20 / 28                  30 / 31
-        4 : 35 / 47                  55 / 51
-        5 : 56 / 71                  91 / 76
-    i.e. rows < cols for the triangle and rows < cols then > cols for the
-    rectangle: neither is a square basis.  Tests recompute these exactly.
-    """
-    rows = (m + 1) * (m + 2) // 2
-    rect = sum((m - k + 1) ** 2 for k in range(m + 1))
-    return rows, None, rect
 
-@register("unravelled")
-def gen(N, e, m, t=0, delta=None, **_):
-    """Herrmann-May unravelled rows; rows < cols for every (m, t) tested."""
-    fT = _fT(N, m)
-    return [Shift(P.mul_mono(fT[k], i, j), m - k, "fT")
-            for k, i, j in row_set(m)]
+@register("hm_xy_expanded")
+def gen_expanded(N, e, m, t=0, delta=None, **_):
+    """Rows (f*(1+xy))^k x^i y^j e^(m-k) over i+j <= m-k."""
+    return _rows(N, m, T_EXPANDED)
+
+
+@register("hm_legacy_1plusy")
+def gen_legacy_1plusy(N, e, m, t=0, delta=None, **_):
+    """Historical control with T = 1+y. Not the documented HM construction."""
+    return _rows(N, m, T_LEGACY)
 
 
 def gen_rectangle(N, e, m, t=0, delta=None, **_):
-    """Full rectangle 0 <= i, j <= m-k: square in count, rank deficient."""
-    fT = _fT(N, m)
-    return [Shift(P.mul_mono(fT[k], i, j), m - k, "fT")
-            for k in range(m + 1)
-            for i in range(m - k + 1) for j in range(m - k + 1)]
+    """Expanded variant over the full rectangle 0 <= i,j <= m-k."""
+    return _rows(N, m, T_EXPANDED, rectangle=True)
 
+
+def counts(m, rectangle=False):
+    """Measured (rows, columns) for N=101; not a symbolic closed form."""
+    shifts = _rows(101, m, T_EXPANDED, rectangle=rectangle)
+    monos = {mono for s in shifts for mono in s.poly}
+    return len(shifts), len(monos)
+
+
+# Backwards-compatible symbol for old callers. It now means the corrected
+# T = 1 + xy object, not the historical 1+y implementation.
+gen = gen_expanded
+
+# ``unravelled`` is retained only as a deprecated registry alias for the old
+# control so old forks do not silently load a different object. New code must
+# use hm_xy_expanded. The genuine three-variable implementation lives in
+# hm_unravelled.py and is not registered because model.Shift is bivariate.
+register("unravelled")(gen_legacy_1plusy)

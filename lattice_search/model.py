@@ -8,12 +8,19 @@ from dataclasses import dataclass
 from math import log2
 
 from . import bound as _bound
-from .lattice import log2_abs_det
+from .lattice import analyze_basis
 
 Mono = tuple[int, int]
 Poly = dict[Mono, int]
 
-__all__ = ['Shift', 'Instance', 'Score', 'build_matrix', 'score', 'check']
+__all__ = [
+    'Shift', 'Instance', 'Score', 'build_matrix', 'score', 'score_basis',
+    'check', 'RankDeficientBasisError',
+]
+
+
+class RankDeficientBasisError(ValueError):
+    """The shift table does not define a full-row-rank lattice."""
 
 
 @dataclass(frozen=True)
@@ -51,10 +58,16 @@ class Score:
     log2_det: float
     margin: float
     ok: bool
+    rows: int = 0
+    cols: int = 0
+    rank: int = 0
+    det_kind: str = 'det'
 
     def __str__(self) -> str:
         flag = 'OK' if self.ok else 'NO'
-        return f'Score(dim={self.dim}, margin={self.margin:+.2f} bits, {flag})'
+        return (f'Score(dim={self.dim}, {self.rows}x{self.cols}, '
+                f'rank={self.rank}, det={self.det_kind}, '
+                f'margin={self.margin:+.2f} bits, {flag})')
 
 
 def build_matrix(instance: Instance, shifts):
@@ -79,30 +92,34 @@ def build_matrix(instance: Instance, shifts):
 
 
 def score(instance: Instance, shifts, m=None) -> Score:
-    """Howgrave-Graham margin for this family on this instance.
+    """Howgrave-Graham margin for a full-row-rank shift table.
 
-    Raises ValueError when the shift set is not square: that means the family is
-    not a lattice basis (the classic mistake is taking every x^i y^j f^k with
-    i + j <= m - k, which gives (m+1)(m+2)(m+3)/6 rows but only (m+1)^2 columns).
+    Both conventions are supported:
+
+    * rows == columns: determinant ``|det(M)|``;
+    * rows < columns and rows independent: Gram covolume
+      ``sqrt(det(M M^T))``.
+
+    Only a rank-deficient table is rejected. A rectangular table is a valid
+    low-rank lattice and must not be mislabelled as "not a basis".
     """
     rows, monos = build_matrix(instance, shifts)
-    dim = len(rows)
-    if dim != len(monos):
-        raise ValueError(
-            f'shift family is not a lattice basis: {dim} rows vs {len(monos)} monomials; '
-            'the shift set is over-determined (see notes/papers/bd1999.md section 8)')
+    info = analyze_basis(rows)
+    if not info.usable:
+        raise RankDeficientBasisError(
+            f'shift table is rank deficient: {info.rows} rows, '
+            f'{info.cols} monomials, rank {info.rank}; no lattice determinant exists')
     if m is None:
         m = max((s.e_power for s in shifts), default=0)
-    log2_det = log2_abs_det(rows)
-    if log2_det == float('-inf'):
-        # A singular square family is worse than a bad one: det = 0 makes
-        # margin = +inf, which reads as 'guaranteed to work'. family_lin hits
-        # exactly this once u = xy-1 is expanded back into (x, y).
-        raise ValueError(
-            f'shift family is singular: {dim}x{dim} matrix has det 0, so no margin exists; '
-            'either the rows are dependent or the monomial basis is wrong for this family')
-    cond = _bound.SuccessCondition(dim, log2_det, instance.log2_e, m)
-    return Score(dim, cond.log2_det, cond.margin, cond.ok)
+    cond = _bound.SuccessCondition(info.dim, info.log2_det, instance.log2_e, m)
+    return Score(cond.dim, cond.log2_det, cond.margin, cond.ok,
+                 rows=info.rows, cols=info.cols, rank=info.rank,
+                 det_kind=info.det_kind)
+
+
+def score_basis(instance: Instance, shifts, m=None) -> Score:
+    """Explicit alias for :func:`score`; new code should use this name."""
+    return score(instance, shifts, m=m)
 
 
 def check(instance: Instance, shifts, expect=None) -> Score:

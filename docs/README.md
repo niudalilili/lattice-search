@@ -9,8 +9,11 @@ the code and the top-level README are in English.
 
 | 文件 | 内容 |
 |---|---|
-| [技术报告-2026-12-08.md](技术报告-2026-12-08.md) | 完整技术报告：方法、结果、五条负结果、可复现指令 |
-| [施工文档.md](施工文档.md) | 工程规格书（模块、实验矩阵、质量门、完成度） |
+| [CLAIMS.md](CLAIMS.md) | **唯一当前结论台账**（L0–L4 证据等级） |
+| [修复施工文档-v4.md](修复施工文档-v4.md) | 正确性整改施工单、阶段门与验收标准 |
+| [整改完成报告-2026-12-11.md](整改完成报告-2026-12-11.md) | 本次执行结果、实测数据与剩余缺口 |
+| [技术报告-2026-12-08.md](技术报告-2026-12-08.md) | 历史报告；结构性结论已撤回，仅作记录 |
+| [施工文档.md](施工文档.md) | 历史工程规格书；当前施工以 v4 为准 |
 | [环境部署.md](环境部署.md) | 环境搭建与依赖说明（无需 WSL） |
 | [research-plan.md](research-plan.md) | 最初的研究计划（问题、路线、里程碑） |
 | [literature-digest-2026.md](literature-digest-2026.md) | 文献速递与对 BD / HM 论文的摘录 |
@@ -19,18 +22,22 @@ the code and the top-level README are in English.
 
 | 文件 | 结论 |
 |---|---|
-| [why-not-0292.md](../notes/why-not-0292.md) | 为什么停在上限 0.267：五条独立证据 |
-| [information-delta.md](../notes/information-delta.md) | 信息 → delta：25 个比特就能摸到 0.2929 |
-| [boundary-mt.md](../notes/boundary-mt.md) | delta_max(m, t) 表，t 在 1 处饱和 |
-| [edge-softness.md](../notes/edge-softness.md) | 边界是软的（seed 相关） |
-| [linearization.md](../notes/linearization.md) | 线性化负结果与代数更正（u = xy − 1） |
-| [hm-family.md](../notes/hm-family.md) | Herrmann–May 族非格基 |
+| [why-not-0292.md](../notes/why-not-0292.md) | **历史文档，结构性结论已撤回** |
+| [information-delta.md](../notes/information-delta.md) | 历史信息–delta 观察；25 bit 为解析估计 |
+| [boundary-mt.md](../notes/boundary-mt.md) | 历史 delta_max(m,t) 表；范围有限 |
+| [edge-softness.md](../notes/edge-softness.md) | 历史软边界记录；范围有限 |
+| [linearization.md](../notes/linearization.md) | 线性化实验记录 |
+| [hm-family.md](../notes/hm-family.md) | **历史文档，HM 实现不一致，结论已撤回** |
 | [multivar-toy.md](../notes/multivar-toy.md) | 多变量最小实现的两个玩具 |
-| [ilp.md](../notes/ilp.md) | ILP 选移位：全选恒最优 |
-| [audit-2026-12-08.md](../notes/audit-2026-12-08.md) | 静默失败审计（改变了结论的那一份） |
-| [frontier.md](../notes/frontier.md) | 390 格前沿扫描 + margin 混淆矩阵 |
+| [ilp.md](../notes/ilp.md) | **历史文档；旧方阵约束下的结果** |
+| [audit-2026-12-08.md](../notes/audit-2026-12-08.md) | 静默失败审计（历史） |
+| [frontier.md](../notes/frontier.md) | 历史 390 格前沿扫描 |
 
 ## Data / 数据
 
-`../notes/*.jsonl` 是唯一事实源：每条结论都能追到某一行。
-`../notes/experiments.jsonl` 走 schema 校验（`lattice_search/experiment.py`）。
+`../notes/release/v4/` 是当前发布数据；历史 `../notes/*.jsonl` 只读保留。
+新版记录走 schema v2（`lattice_search/release_records.py`），校验命令：
+
+```bash
+python scripts/check_records.py notes/release/v4/experiments.jsonl --strict --unique --require-commit
+```

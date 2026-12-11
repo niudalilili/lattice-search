@@ -105,10 +105,10 @@ class TestNonSquareWithYShifts(unittest.TestCase):
 
 
 class TestStatusDocumented(unittest.TestCase):
-    def test_module_states_the_negative_result(self):
-        self.assertIn("NEGATIVE RESULT", F.__doc__)
-        self.assertIn("cannot be square", F.__doc__)
-        self.assertIn("SUBLATTICE", F.__doc__)
+    def test_module_states_the_open_rectangular_status(self):
+        self.assertIn("OPEN / HISTORICAL", F.__doc__)
+        self.assertIn("Gram determinant", F.__doc__)
+        self.assertIn("fixed-target-rank", F.__doc__)
 
 
 if __name__ == "__main__":

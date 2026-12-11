@@ -3,18 +3,16 @@
 Three construction paths are exercised separately, because they are different
 mathematical objects and must never be pooled:
 
-  bd_canonical   family_bd.gen_bd_briefed  the family bd_det.py models: BOTH
-                 blocks carry e^(m-k)
-  bd_sublattice  family_bd.gen_bd          BD 1999 published e-powers (x-shifts
-                 carry e^(m-k), y-shifts carry e^0)
-  rect           family_rect.gen_rect      x-shifts only, delta -> 1/2 direction
+  custom             current all-k y-shift family (both blocks carry e^(m-k))
+  bd_std_restricted  candidate row set with the restricted k threshold
+  rect               x-shifts only, delta -> 1/2 direction
 
-`bd_det.margin` is the analytic determinant for the *canonical* family only.
-It picks (m, t) in milliseconds, then LLL is actually run. Cross-checking
-matters: measured on a 256-bit instance, bd_det.margin agrees with the exact
-FLINT determinant of gen_bd_briefed to within 0.2-0.3 bits, while it is 85-200
-bits away from gen_bd and 300+ bits away from gen_bd_plain. So the analytic
-fast path is a search aid for ONE family, not a universal oracle.
+The old names bd_canonical / bd_sublattice are aliases of custom; they no
+longer denote different polynomials.
+
+`bd_det.margin` is the analytic determinant for the all-k custom layout only.
+It picks (m, t) in milliseconds, then LLL is actually run. The analytic fast
+path is a search aid for ONE family, not a universal oracle.
 
 Finding that shaped this script (measured; see the notes on every record):
 the canonical family has a NEGATIVE Howgrave-Graham margin at delta >= 0.27
@@ -61,8 +59,10 @@ DEFAULT_NOTES = os.path.join(_ROOT, 'notes', 'experiments.jsonl')
 
 #: family name -> (generator, takes_t, analytic model applies)
 FAMILIES = {
-    'bd_canonical': (family_bd.gen_bd_briefed, True, True),
-    'bd_sublattice': (family_bd.gen_bd, True, False),
+    'custom': (family_bd.gen_custom_all_yshift_e, True, False),
+    'bd_canonical': (family_bd.gen_custom_all_yshift_e, True, True),
+    'bd_sublattice': (family_bd.gen_custom_all_yshift_e, True, False),
+    'bd_std_restricted': (family_bd.gen_bd_std_restricted, True, False),
     'rect': (None, False, False),        # resolved through shift.FAMILIES
 }
 
@@ -156,23 +156,30 @@ def run_one(family, bits=1024, delta=0.27, m=2, t=1, seed=None, count=8,
                          % (analytic_margin, margin, gap))
 
     reduce_seconds = None
+    verify_seconds = None
+    lll_calls = 0
     recovered = False
     polys_zero = None
+    found = None
     if do_verify and dim:
         try:
             t0 = time.time()
-            verify.short_vectors(rows, count=count)
+            vectors = verify.short_vectors(rows, count=count)
             reduce_seconds = round(time.time() - t0, 4)
-            polys, _diag = verify._short_polys(inst, rows, monos, count=count)
+            lll_calls = 1
+            t0 = time.time()
+            polys, _diag = verify.polys_from_vectors(inst, vectors, monos)
+            verify_seconds = round(time.time() - t0, 4)
             if secret is not None:
                 polys_zero = sum(1 for h in polys
                                  if verify.check_integer_root(h, secret.k,
                                                              secret.p + secret.q))
-            found = verify.recover_factors(inst, rows, monos, count=count)
+            found = verify.recover_from_vectors(inst, vectors, monos)
             recovered = found is not None
             if found is not None and found[0] * found[1] != inst.N:
                 recovered = False
-                notes.append("recover_factors returned a non-splitting pair")
+                found = None
+                notes.append("recover_from_vectors returned a non-splitting pair")
         except Exception as exc:            # noqa: BLE001
             notes.append("verification raised %s: %s"
                          % (type(exc).__name__, exc))
@@ -183,15 +190,14 @@ def run_one(family, bits=1024, delta=0.27, m=2, t=1, seed=None, count=8,
         notes.append(CONDITION_FAILED)
 
     p_bits = q_bits = None
-    if recovered:
-        found = verify.recover_factors(inst, rows, monos, count=count)
-        if found:
-            p_bits, q_bits = found[0].bit_length(), found[1].bit_length()
+    if recovered and found is not None:
+        p_bits, q_bits = found[0].bit_length(), found[1].bit_length()
 
     return {
         "family": family, "m": m, "t": t, "bits": bits, "delta": delta,
         "dim": dim, "margin": margin, "analytic_margin": analytic_margin,
-        "reduce_seconds": reduce_seconds, "recovered": recovered,
+        "reduce_seconds": reduce_seconds, "verify_seconds": verify_seconds,
+        "lll_calls": lll_calls, "recovered": recovered,
         "p_bits": p_bits, "q_bits": q_bits,
         "polys_zero_at_root": polys_zero,
         "n_polys": count,
@@ -204,7 +210,8 @@ def run_one(family, bits=1024, delta=0.27, m=2, t=1, seed=None, count=8,
 def _public(res):
     return {k: res[k] for k in
             ("family", "m", "t", "bits", "delta", "dim", "margin",
-             "reduce_seconds", "recovered", "p_bits", "q_bits")}
+             "reduce_seconds", "verify_seconds", "lll_calls", "wall_seconds",
+             "recovered", "p_bits", "q_bits")}
 
 
 # --------------------------------------------------------------------------- #
@@ -217,8 +224,12 @@ def _public(res):
 #: except below swallowed it: the sweep reported 'no records appended' with no
 #: reason. That is the silent-skip failure class again -- keep this field.
 Y_E_BY_FAMILY = {
+    'custom': True,
     'bd_sublattice': True,
     'bd_canonical': True,
+    'bd_std_restricted': True,
+    'custom_all_yshift_e': True,
+    'custom_all_yshift_noe': False,
     'bd_briefed': True,
     'bd_dual': True,
     'bd_published': False,
@@ -307,7 +318,7 @@ def format_row(r):
 def state_report(bits=1024):
     """Where the canonical family actually reaches each delta (analytic)."""
     lN = float(bits)
-    lines = ["family state at bits=%d (analytic bd_det, canonical layout)" % bits]
+    lines = ["family state at bits=%d (analytic bd_det, custom all-k layout)" % bits]
     for m in (2, 6, 10, 14, 20, 26, 40, 80):
         lines.append("  m=%-3d delta_max=%.4f" % (m, bd_det.delta_max(lN, lN, m)))
     for delta in (0.27, 0.28, 0.285):

@@ -107,16 +107,22 @@ class TestRowCountAndSquare(unittest.TestCase):
                     self.assertEqual(rows, monos, msg=f"{name} m={m} t={t}")
                     self.assertEqual(rows, FB.bd_dim(m, t), msg=f"{name} m={m}")
 
-    def test_square_is_not_automatic_and_the_framework_rejects_otherwise(self):
-        # a deliberately rectangular table is refused by the shared code
+    def test_rectangular_full_rank_is_accepted_with_gram(self):
+        # A rectangular independent row set is a valid low-rank lattice.
+        from lattice_search import lattice
         inst = make_instance(N1024, E1024, 0.29)
         f = rsa_key_poly(N1024)
         sh = [model.Shift(P.mul_mono(f, 1, 0), 0, "x")]
         sh += [model.Shift(P.mul_mono(f, 0, j), 0, "y") for j in range(1, 9)]
         rows, monos = model.build_matrix(inst, sh)
         self.assertNotEqual(len(rows), len(monos))
-        with self.assertRaises(ValueError):
-            model.score(inst, sh, m=0)
+        info = lattice.analyze_basis(rows)
+        if info.usable:
+            sc = model.score(inst, sh, m=0)
+            self.assertEqual(sc.det_kind, 'gram')
+        else:
+            with self.assertRaises(model.RankDeficientBasisError):
+                model.score(inst, sh, m=0)
 
     def test_family_registered(self):
         from lattice_search import shift

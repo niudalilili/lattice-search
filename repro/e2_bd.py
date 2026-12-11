@@ -10,13 +10,12 @@ Usage
     python repro/e2_bd.py --family bd_sublattice --bits 512 --delta 0.25 --m 4 --t 1
     python repro/e2_bd.py --family bd_sublattice --bits 512 --delta 0.25 --sweep
 
-The single-run mode prints exactly one JSON object, as specified:
+The single-run mode prints one JSON object with the documented fields plus
+full stage timings (instance/build/reduce/verify/wall) and lll_calls.
 
-    {family, m, t, bits, delta, dim, margin, reduce_seconds, recovered,
-     p_bits, q_bits}
-
---sweep prints a table over m = 2..8 and appends one record per successful
-row to notes/experiments.jsonl through lattice_search.experiment.append.
+Single runs do NOT modify notes/ unless --record is passed. --sweep is an
+explicit batch action and appends schema-v1 records unless --no-record is set;
+release experiments use scripts/run_v4.py and schema v2.
 
 Honesty rules (why this script is more than a happy path)
 --------------------------------------------------------
@@ -31,9 +30,8 @@ Honesty rules (why this script is more than a happy path)
    enough that they *should* vanish over Z at every integer root, which also
    requires the algebraic independence of the two polynomials used.
 
-3. score() itself can raise (float zero pivot in lattice.log2_abs_det at
-   dim >= ~14, documented in experiment.py). The runner catches it, reports
-   margin=null with a note, and keeps going instead of crashing.
+3. The exact determinant route can reject a rank-deficient basis. The runner
+   reports margin=null with a note and keeps the failed row visible.
 
 4. An unregistered family, or a family that refuses its own parameters
    (family_rect raises for m >= 2 because it is rank deficient), is turned into
@@ -57,6 +55,7 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 from lattice_search import backends, experiment, instance as instance_mod  # noqa: E402
+from lattice_search import lattice as lattice_mod  # noqa: E402
 from lattice_search import shift as shift_mod  # noqa: E402
 from lattice_search import verify  # noqa: E402
 from lattice_search.model import build_matrix  # noqa: E402
@@ -66,7 +65,8 @@ __all__ = ['run_one', 'sweep', 'main', 'format_row', 'CONDITION_FAILED']
 #: Printed whenever margin <= 0, per the task spec.
 CONDITION_FAILED = '条件不满足，预期失败'
 
-DEFAULT_NOTES = os.path.join(_ROOT, 'notes', 'experiments.jsonl')
+DEFAULT_NOTES = os.environ.get(
+    'LATTICE_SEARCH_NOTES', os.path.join(_ROOT, 'notes', 'experiments.jsonl'))
 
 
 class RunnerError(Exception):
@@ -113,20 +113,10 @@ def _accepted_params(fn):
 
 
 def score_lattice(inst, shifts, rows=None, monos=None):
-    """HH margin, preferring the exact determinant.
+    """HH margin from the exact determinant/covolume.
 
-    model.score() routes through lattice.log2_abs_det, a float LU that has no
-    small-pivot guard: from roughly dim >= 14 at 256 bits (and already at
-    dim = 9 for 512 bits) the accumulator reaches det == 0.0 and math.log2
-    raises ValueError instead of returning -inf. That is a known defect of the
-    float route (experiment.py documents it and provides the exact Bareiss
-    replacement), not a property of the lattice.
-
-    This runner therefore computes the margin from the EXACT determinant via
-    experiment.manual_log2_abs_det whenever it has the rows, and falls back to
-    model.score() only if the exact route also fails. Both use the same
-    Howgrave-Graham inequality through bound.SuccessCondition, so the number is
-    directly comparable with every other margin in the project.
+    Square matrices use |det|; rectangular full-row-rank matrices use the Gram
+    determinant sqrt(det(M M^T)). Both are computed with exact integers.
 
     Returns (dim, margin or None, ok or None, note or '').
     """
@@ -165,12 +155,17 @@ def run_one(family, bits=512, delta=0.25, m=2, t=1, seed=None, count=8,
     (notes, ok, dense) exist for the sweep and the tests.
     """
     t_start = time.time()
+    t0 = time.time()
     inst, secret = make_instance(bits, delta, seed)
+    instance_seconds = time.time() - t0
+    t0 = time.time()
     shifts = generate_shifts(family, inst, m, t)
     if not shifts:
         raise RunnerError('family %r produced no shifts for m=%r t=%r'
                           % (family, m, t))
     rows, monos = build_matrix(inst, shifts)
+    basis = lattice_mod.analyze_basis(rows)
+    build_seconds = time.time() - t0
     dim = len(rows)
     square = dim == len(monos)
 
@@ -179,6 +174,10 @@ def run_one(family, bits=512, delta=0.25, m=2, t=1, seed=None, count=8,
 
     recovered = False
     reduce_seconds = None
+    verify_seconds = None
+    lll_calls = 0
+    n_polys = 0
+    recovery_stats = {}
     notes = [n for n in [note] if n]
     if not square:
         notes.append('basis is rectangular (%d rows, %d monomials): no det, '
@@ -191,40 +190,43 @@ def run_one(family, bits=512, delta=0.25, m=2, t=1, seed=None, count=8,
     elif margin is None:
         notes.append(CONDITION_FAILED)
 
-    # Only spend time on LLL when there is a lattice to reduce.
+    # Reduce ONCE. The reduced vectors feed conversion and recovery; a success
+    # must never trigger a second LLL just to read p/q bit lengths.
+    found = None
     if verify_factors and dim > 0:
         try:
             t0 = time.time()
-            short = verify.short_vectors(rows, count=count)
+            vectors = verify.short_vectors(rows, count=count)
             reduce_seconds = time.time() - t0
-            del short
-            found = verify.recover_factors(inst, rows, monos, count=count)
+            lll_calls = 1
+            t0 = time.time()
+            stats = {}
+            found = verify.recover_from_vectors(inst, vectors, monos, stats=stats)
+            verify_seconds = time.time() - t0
+            recovery_stats = dict(stats)
+            n_polys = stats.get('n_polys', 0)
             recovered = found is not None
             if found is not None:
                 p, q = found
                 if p * q != inst.N:
-                    notes.append('recover_factors returned a non-splitting pair '
-                                 '(bug in verify)')
+                    notes.append('recover_from_vectors returned a non-splitting '
+                                 'pair (bug in verify)')
                     recovered = False
+                    found = None
                 else:
-                    # The receipt the schema requires for factor_recovered=true:
-                    # the bit sizes AND the check that was actually run. Without
-                    # this the record is just a claim.
                     notes.append('recovered %d+%d bit factors; p*q == N verified'
                                  % (p.bit_length(), q.bit_length()))
             elif margin is not None and margin > 0:
-                notes.append('margin > 0 but no factor: the short vectors did '
-                             'not vanish over Z at the root (HH is necessary, '
-                             'not sufficient)')
+                notes.append('margin > 0 but no factor: HH vanishing is not '
+                             'sufficient for algebraic independence/recovery')
         except Exception as exc:            # noqa: BLE001 - reported, not hidden
+            verify_seconds = time.time() - t0 if 't0' in locals() else None
             notes.append('verification raised %s: %s' % (type(exc).__name__, exc))
 
     p_bits = q_bits = None
-    if recovered:
-        found = verify.recover_factors(inst, rows, monos, count=count)
-        if found:
-            p_bits = found[0].bit_length()
-            q_bits = found[1].bit_length()
+    if recovered and found is not None:
+        p_bits = found[0].bit_length()
+        q_bits = found[1].bit_length()
 
     return {
         'family': family,
@@ -244,19 +246,34 @@ def run_one(family, bits=512, delta=0.25, m=2, t=1, seed=None, count=8,
         'monomials': len(monos),
         'n_shifts': len(shifts),
         'seed': seed,
+        'rows': basis.rows,
+        'cols': basis.cols,
+        'rank': basis.rank,
+        'kind': basis.kind,
+        'det_kind': basis.det_kind,
+        'log2_det': basis.log2_det,
+        'instance_seconds': round(instance_seconds, 4),
+        'build_seconds': round(build_seconds, 4),
+        'verify_seconds': None if verify_seconds is None else round(verify_seconds, 4),
         'wall_seconds': round(time.time() - t_start, 3),
+        'lll_calls': lll_calls,
+        'n_polys': n_polys,
+        'recovery_stats': recovery_stats,
         'notes': '; '.join(notes),
         '_instance': inst,
         '_shifts': shifts,
         '_secret': secret,
+        '_found': found if recovered else None,
     }
 
 
 def _public(result):
-    """The exact JSON line the spec asks for (no private/seeded fields)."""
+    """Public JSON line, including the full timing split and LLL call count."""
     return {k: result[k] for k in
             ('family', 'm', 't', 'bits', 'delta', 'dim', 'margin',
-             'reduce_seconds', 'recovered', 'p_bits', 'q_bits')}
+             'reduce_seconds', 'instance_seconds', 'build_seconds',
+             'verify_seconds', 'wall_seconds', 'lll_calls', 'n_polys',
+             'recovered', 'p_bits', 'q_bits')}
 
 
 # --------------------------------------------------------------------------- #
@@ -385,8 +402,10 @@ def _build_parser():
     p.add_argument('--sweep', action='store_true', help='sweep m=2..8')
     p.add_argument('--m-max', type=int, default=8, help='last m in --sweep')
     p.add_argument('--notes', default=None, help='experiments.jsonl path')
+    p.add_argument('--record', action='store_true',
+                   help='append this single run to the notes file (opt-in)')
     p.add_argument('--no-record', action='store_true',
-                   help='do not append to notes/experiments.jsonl')
+                   help='deprecated no-op; single runs are no-record by default')
     p.add_argument('--list-families', action='store_true')
     p.add_argument('--json', action='store_true',
                    help='sweep: also emit the rows as JSON lines')
@@ -437,10 +456,9 @@ def main(argv=None):
     print(json.dumps(_public(res), ensure_ascii=False))
     if res['notes']:
         print('# ' + res['notes'], file=sys.stderr)
-    if not args.no_record:
-        # The single-run path used to print and drop the row: --no-record was
-        # the only documented switch, so "no flag" meant "no record", which is
-        # backwards. A run that produced a margin is now always appended.
+    # Recording is opt-in for a single run. Sweeps are intentional batch jobs
+    # and keep their own --no-record switch.
+    if args.record and not args.no_record:
         path = args.notes or DEFAULT_NOTES
         if res['margin'] is None:
             print('# not recorded: no HH margin for this basis', file=sys.stderr)

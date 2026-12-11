@@ -3,18 +3,18 @@ message: "If you use this software, please cite it using the metadata below."
 type: software
 title: "lattice-search: construction search for RSA small-private-exponent attacks"
 abstract: >-
-  A reproducible construction-search framework for Coppersmith / Boneh-Durfee style
-  attacks on RSA with a small private exponent. It measures the practical ceiling
-  (delta around 0.267 for 1024-bit moduli), proves that the canonical Boneh-Durfee
-  shift set is a minimal square basis (hence admits no legal sublattice), and maps
-  how partial information about p+q converts into a higher attackable delta.
+  A reproducible experiment framework for Coppersmith / Boneh-Durfee style attacks
+  on RSA with a small private exponent. The 0.2.0 correctness-repair release
+  separates square and rectangular low-rank lattices, withdraws unsupported
+  structural claims, and records fixed-protocol G3 experiments with full timing
+  splits and p*q == N receipts. Current claims are tracked in docs/CLAIMS.md.
 authors:
   - name: "niudalilili"
 repository-code: https://github.com/niudalilili/lattice-search
 url: https://github.com/niudalilili/lattice-search
 license: MIT
-version: "0.1.0"
-date-released: "2026-12-08"
+version: "0.2.0"
+date-released: "2026-12-11"
 keywords:
   - RSA
   - cryptanalysis

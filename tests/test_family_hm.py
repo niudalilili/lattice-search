@@ -1,129 +1,123 @@
-"""Tests for lattice_search.family_hm -- the Herrmann-May unravelled family.
+"""Tests for the split HM variants and the formal three-variable candidate.
 
-    python -m unittest tests.test_family_hm
-
-Two claims are checked here, and only these two:
-  (a) ALGEBRA: every row (f*T)^k x^i y^j e^(m-k) is a multiple of e^m at the
-      true root (k0, p+q), so the HH precondition holds row by row;
-  (b) SHAPE: the family is NOT square, for any (m, t) tested -- triangle
-      rows < cols, rectangle rows >= cols but rank deficient -- so there is
-      no determinant and therefore no delta_max to report.  The delta_max
-      entry of this family in the experiments log is "not measured, and
-      why", not a number.
+The historical test suite reused the same T=1+y generator for both generator and
+expected coefficient, so it could not detect that the documented T=1+xy was not
+implemented. These tests derive expected coefficients independently with sympy.
 """
 import os
 import sys
 import unittest
 
+import sympy as sp
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from lattice_search import family_bd as FB                        # noqa: E402
-from lattice_search import family_hm as H                          # noqa: E402
-from lattice_search import poly as P, shift                        # noqa: E402
-from lattice_search.bound import rsa_key_poly                      # noqa: E402
-from lattice_search.model import build_matrix                       # noqa: E402
+from lattice_search import family_hm as H, hm_unravelled as U  # noqa: E402
+from lattice_search import instance as im, lattice, model, shift  # noqa: E402
+from lattice_search.bound import rsa_key_poly  # noqa: E402
 
-N512 = 2 ** 512 - 569
-E512 = 2 ** 512 - 159
+N = 1000003
 
 
-def inst(delta=0.26, bits=512, seed=0):
-    from lattice_search.instance import gen_rsa
-    return gen_rsa(bits=bits, delta=delta, seed=seed)
+def _sympy_expand(poly):
+    x, y = sp.symbols('x y')
+    return sp.expand(sum(c * x ** i * y ** j for (i, j), c in poly.items()))
 
 
-class TestAlgebra(unittest.TestCase):
-    """(a) every row is a multiple of e^m at the true root."""
-
-    @staticmethod
-    def _eval(pol, x, y):
-        return sum(c * x ** i * y ** j for (i, j), c in pol.items())
-
-    def test_all_rows_vanish_mod_e_m(self):
-        i_, sec = inst()
-        k0, y0 = sec.k, sec.y0
-        for m in (2, 3, 4):
-            for s in H.gen(i_.N, i_.e, m):
-                val = self._eval(s.poly, k0, y0) * pow(i_.e, s.e_power)
-                self.assertEqual(val % pow(i_.e, m), 0,
-                                 msg=f"m={m} tag={s.tag} e_power={s.e_power}")
-
-    def test_f_times_t_is_the_unravelled_polynomial(self):
-        # f*T = (1 + x(N+1-y)) * (1 + xy) = 1 + x(N+1-y) + xy + x^2 y (N+1-y)
-        N = 1000003
+class TestExpandedAlgebra(unittest.TestCase):
+    def test_expanded_T_is_one_plus_xy_not_one_plus_y(self):
         f = rsa_key_poly(N)
-        T = {(0, 0): 1, (0, 1): 1}
-        got = P.mul(f, T)
-        self.assertEqual(got.get((0, 0)), 1)
-        self.assertEqual(got.get((1, 0)), N + 1)   # from f
-        self.assertEqual(got.get((1, 1)), N + 1 - 1)  # -y from f plus x*u
+        product = H.gen_expanded(N, 17, 0)[0].poly   # k=0 row is (f*T)^0=1
+        self.assertEqual(product, {(0, 0): 1})
+        # k=1 gives f*(1+xy); compare every coefficient with sympy. For m=1
+        # the rows are [1, x, f*T], so the target is the last row.
+        x, y = sp.symbols('x y')
+        expected = sp.expand((x * (N + 1 - y) + 1) * (1 + x * y))
+        got = _sympy_expand(H.gen_expanded(N, 17, 1)[-1].poly)
+        self.assertEqual(sp.expand(got - expected), 0)
+        # The coefficient of x*y is 0 for 1+xy, but N for the legacy 1+y.
+        self.assertEqual(sp.Poly(expected, x, y).coeff_monomial(x * y), 0)
+        legacy = sp.expand((x * (N + 1 - y) + 1) * (1 + y))
+        self.assertEqual(sp.Poly(legacy, x, y).coeff_monomial(x * y), N)
+
+    def test_every_expanded_row_vanishes_mod_e_m(self):
+        inst, sec = im.gen_rsa(bits=256, delta=0.25, seed=4)
+        k0, y0 = sec.k, sec.y0
+        for m in (2, 3):
+            for s in H.gen_expanded(inst.N, inst.e, m):
+                val = sum(c * k0 ** i * y0 ** j
+                          for (i, j), c in s.poly.items())
+                self.assertEqual((val * inst.e ** s.e_power) % inst.e ** m, 0)
+
+    def test_legacy_control_is_explicitly_different(self):
+        a = H.gen_expanded(N, 17, 2)[0].poly
+        b = H.gen_legacy_1plusy(N, 17, 2)[0].poly
+        self.assertEqual(a, b)  # k=0 both 1
+        a1 = H.gen_expanded(N, 17, 1)[-1].poly
+        b1 = H.gen_legacy_1plusy(N, 17, 1)[-1].poly
+        self.assertNotEqual(a1, b1)
 
 
 class TestShape(unittest.TestCase):
-    """(b) it is not a basis: no determinant, no bound."""
+    def test_expanded_triangle_shape(self):
+        inst, _ = im.gen_rsa(bits=512, delta=0.26, seed=0)
+        measured = {}
+        for m in (2, 3, 4):
+            rows, monos = model.build_matrix(
+                inst, H.gen_expanded(inst.N, inst.e, m))
+            info = lattice.analyze_basis(rows)
+            measured[m] = (info.rows, info.cols, info.rank, info.kind)
+        self.assertEqual(measured[2], (10, 14, 10, 'rect_full_row_rank'))
+        self.assertEqual(measured[3], (20, 28, 20, 'rect_full_row_rank'))
+        # m=4 is wide (47 columns) but its 35 rows are dependent: the honest
+        # classification is rank-deficient, not "rectangular therefore Gram".
+        self.assertEqual(measured[4], (35, 47, 34, 'rank_deficient'))
 
-    def test_shape_table(self):
-        # MEASURED with T = 1 + u, u the third coordinate:
-        #   m : rows / cols / rank      (512-bit)
-        #   2 : 10 / 12 / 10
-        #   3 : 20 / 22 / 19
-        #   4 : 35 / 35 / 31   <- square in count, rank deficient
-        #   5 : 56 / 51 / 46
-        #   6 : 84 / 70 / 64
-        # so the family is not a basis for any m: either wide or singular.
-        from flint import fmpz_mat
-        i_, _s = inst()
-        want = {2: (10, 12, 10), 3: (20, 22, 19), 4: (35, 35, 31), 5: (56, 51, 46)}
-        for m, (r0, c0, rk0) in want.items():
-            rows, monos = build_matrix(i_, H.gen(i_.N, i_.e, m))
-            self.assertEqual(len(rows), r0, msg=f"m={m}")
-            self.assertEqual(len(monos), c0, msg=f"m={m}")
-            rank = fmpz_mat(rows).rank()
-            self.assertEqual(rank, rk0, msg=f"m={m}")
-            self.assertTrue(len(rows) != len(monos) or rank < len(rows), msg=f"m={m}")
+    def test_rectangle_is_not_square_and_is_rank_deficient(self):
+        inst, _ = im.gen_rsa(bits=512, delta=0.26, seed=0)
+        for m in (2, 3, 4):
+            rows, _ = model.build_matrix(inst, H.gen_rectangle(inst.N, inst.e, m))
+            info = lattice.analyze_basis(rows)
+            self.assertEqual(info.kind, 'rank_deficient')
+            self.assertLess(info.rank, info.rows)
 
-    def test_rectangle_is_square_but_rank_deficient(self):
-        from flint import fmpz_mat
-        i_, _s = inst()
-        for m in (3, 4):
-            rows, monos = build_matrix(i_, H.gen_rectangle(i_.N, i_.e, m))
-            self.assertEqual(len(rows), sum((m - k + 1) ** 2 for k in range(m + 1)))
-            self.assertLess(fmpz_mat(rows).rank(), len(rows), msg=f"m={m}")
+    def test_rectangular_expanded_family_scores_with_gram(self):
+        inst, _ = im.gen_rsa(bits=256, delta=0.10, seed=0)
+        sc = model.score_basis(inst, H.gen_expanded(inst.N, inst.e, 2), m=2)
+        self.assertEqual(sc.det_kind, 'gram')
+        self.assertEqual(sc.dim, 10)
 
-    def test_t_does_not_change_the_row_set(self):
-        # the unravelled family replaces BD y-shifts, it does not add to them
-        for m in (2, 3):
-            a = H.gen(N512, E512, m, t=0)
-            b = H.gen(N512, E512, m, t=3)
-            self.assertEqual([(s.poly, s.e_power) for s in a],
-                             [(s.poly, s.e_power) for s in b])
-
-    def test_registered_under_unravelled(self):
-        self.assertIn("unravelled", shift.FAMILIES)
-        self.assertEqual(len(shift.generate("unravelled", N512, E512, m=2)), 10)
-
-    def test_row_set_differs_from_bd(self):
-        # BD: rows x^i f^k (x-shifts) + y^j f^k (y-shifts), family_bd.gen_bd
-        # HM: rows (fT)^k x^i y^j over a triangle -- every HM row with j > 0
-        #     or i+j>0 is absent from the BD set, so the sets are not equal
-        m = 2
-        bd = FB.gen_bd(N512, E512, m, 1)
-        hm = H.gen(N512, E512, m)
-        key = lambda s: tuple(sorted(s.poly.items()))
-        self.assertNotEqual({key(s) for s in bd}, {key(s) for s in hm})
+    def test_registry_names_are_explicit(self):
+        self.assertIn('hm_xy_expanded', shift.FAMILIES)
+        self.assertIn('hm_legacy_1plusy', shift.FAMILIES)
+        self.assertEqual(len(shift.generate('hm_xy_expanded', N, 17, m=2)), 10)
 
 
-class TestNoBound(unittest.TestCase):
-    def test_no_delta_max_can_be_reported(self):
-        # the honest record: a non-basis has no determinant, hence no bound
-        i_, _s = inst()
-        rows, monos = build_matrix(i_, H.gen(i_.N, i_.e, 3))
-        self.assertNotEqual(len(rows), len(monos))
-        from lattice_search import lattice
-        with self.assertRaises(ValueError):
-            lattice.log2_abs_det(rows)
+class TestThreeVariableCandidate(unittest.TestCase):
+    def test_formal_f_and_rows_vanish_at_substituted_root(self):
+        inst, sec = im.gen_rsa(bits=256, delta=0.20, seed=2)
+        u0 = sec.k * sec.y0 - 1
+        for m in (1, 2):
+            for row in U.row_polys(inst.N, m, 1):
+                val = U.evaluate(row.poly, u0, sec.k, sec.y0)
+                self.assertEqual((val * inst.e ** row.e_power) % inst.e ** m, 0)
+
+    def test_bivariate_substitution_is_exact(self):
+        poly = {(2, 1, 2): 3, (0, 2, 0): -5}   # u^2 x y^2 + x^2
+        got = U.to_bivariate(poly)
+        x, y = sp.symbols('x y')
+        expected = sp.expand(3 * (x * y - 1) ** 2 * x * y ** 2 - 5 * x ** 2)
+        self.assertEqual(sp.expand(_sympy_expand(got) - expected), 0)
+
+    def test_census_is_full_row_rank_or_reports_deficiency(self):
+        inst, _ = im.gen_rsa(bits=256, delta=0.20, seed=2)
+        c = U.census(inst.N, inst.e, 2, 1, inst.X, inst.Y)
+        self.assertIn(c['kind'], ('rect_full_row_rank', 'square_full',
+                                  'rank_deficient'))
+        self.assertEqual(c['rows'], len(c['rows_data']))
+        if c['kind'] != 'rank_deficient':
+            self.assertEqual(c['rank'], c['rows'])
 
 
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
-
+if __name__ == '__main__':
+    unittest.main()

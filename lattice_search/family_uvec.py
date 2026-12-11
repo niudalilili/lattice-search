@@ -1,9 +1,10 @@
 """family_uvec -- BD 1999 in the (u, x, y) monomial basis WITH the k-threshold.
 
-STATUS: NEGATIVE RESULT. This does not produce a square triangular basis, so it
-cannot be used as a lattice. The obstruction is algebraic, not an implementation
-bug -- see "Why it cannot be square" below. Kept as the auditable record of why
-the (u,x,y) route does not rescue the construction on its own.
+STATUS: OPEN / HISTORICAL. The module constructs a rectangular, full-row-rank
+table. Such a table is a valid low-rank lattice with Gram covolume, so the old
+"non-square => not a lattice" conclusion is withdrawn. What remains true is
+only that this particular column choice is not square; whether a restricted
+row/column sublattice helps is an open G3 question.
 
 Confirmed substitution
 ----------------------
@@ -47,19 +48,17 @@ taller than it is wide:
 
 Pivots are distinct (so the rows are independent), but columns > rows under
 EVERY column definition tried: the pivot set, the full support union, and the
-union plus decoupled y columns (14/17, 20/24, 32/38, 50/56). A non-square
-system has no determinant, hence no Howgrave-Graham margin.
+union plus decoupled y columns (14/17, 20/24, 32/38, 50/56). The table is
+rectangular. Rectangular full-row-rank bases still have a Gram determinant;
+only a rank test decides whether this object is usable.
 
-Note that family_bd (the plain (x,y) basis) IS square: expanding u back into
-x*y makes the mixed columns coincide with x-monomials already present. The
-(u,x,y) basis is precisely what SPLITS them apart, so it loses squareness
-unless the extra columns are removed by selecting a sublattice.
+Note that family_bd (the plain (x,y) basis) is square because expanding u back
+into x*y makes the mixed columns coincide with existing x-monomials. The
+(u,x,y) representation splits them apart.
 
-Conclusion: reaching 0.2929 needs the BD 1999 section 4 SUBLATTICE SELECTION --
-choosing which of the mixed u^c x^a y^j columns to keep so that the retained
-block is square and the dropped ones are provably dependent. That selection is
-not implemented here, and guessing it would produce a lattice whose margin
-cannot be trusted.
+Open question: whether a restricted row/column selection improves the attack.
+The old blanket "no determinant" argument is not a negative result. Use a
+fixed-target-rank search plus G3; do not compare margins across ranks.
 """
 import math
 

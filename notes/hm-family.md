@@ -1,5 +1,9 @@
 # E4 — Herrmann–May unravelled linearisation
 
+> **状态：已撤回（2026-12-11）**。本文声称 `T=1+xy`，但当时 `family_hm.py`
+> 实际使用 `T=1+y`；测试也未区分两者。因此“HM 非格基”的结论不成立，
+> 本文件仅保留作历史记录。重做任务见 `docs/修复施工文档-v4.md` §3.2。
+
 日期 2026-12-08 · 作者 A2 · 代码 `lattice_search/family_hm.py`（注册名 `unravelled`）
 记录：`notes/experiments.jsonl` 的 `E4-hm-unravelled-512-m2..m5` 四行。
 

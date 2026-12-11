@@ -2,24 +2,19 @@
 
 Three questions, answered with numbers:
 
-  1. Is 0.2929 reachable with the BD shift family built as a lattice?  NO.
-     The published family is square but its basis is not triangular; under
-     the triangular reading (bd_det pivots) its rate is delta + 1/2, whose
-     zero is delta = 1/2, and cutting rows or adding y-shifts only moves
-     that number up.  delta_max(m) therefore rises slowly (0.247 -> 0.265 at
-     1024 bits for m = 2 -> 10) and converges to 1/2, not to 0.2929.
+  1. Can the current custom square layout be read as a triangular basis? NO
+     under bd_det's pivot map. That is a statement about one layout, not a
+     no-go theorem for every sub-lattice.
 
-  2. What gives 0.2929?  We could NOT reproduce it from this shift set: the
-     standard 2- and 3-variable budgets evaluated on the BD cone give
-     0.5555 and 0.6667 (see budget_3vars), not 0.2929.  The published number
-     comes from BD 1999's own determinant estimate, and we did not find a
-     reading of the same family that reproduces it.  This is an honest
-     negative result -- do not quote this module as evidence for 0.2929.
+  2. What gives 0.2929? The current implementation did NOT reproduce it. The
+     standard 2- and 3-variable budget evaluations in this module give 0.5555
+     and 0.6667 on the stated cone. They are historical calculations, not
+     evidence that the published bound is wrong.
 
-  3. The task idea "y-shift sub-lattice with t as a ratio": cutting never
-     helps (rate_cut is increasing in the cut fraction for every delta > 0)
-     and y-shifts hurt (rate_y_ratio is increasing in tau).  The supremum
-     over cuts and y-ratios is the uncut family, whose zero is 1/2.
+  3. Earlier claims that "cutting never helps" or "y-shifts hurt" were made
+     under the square-only model and are WITHDRAWN. Rectangular full-row-rank
+     bases are valid low-rank lattices. Re-evaluate with a fixed target rank
+     and G3.
 
 All closed forms are in ln N units with e ~ N (alpha = beta = 1) and use the
 pivot multiplicities of bd_det: x row (k, i) -> monomial (i+k, k), y row

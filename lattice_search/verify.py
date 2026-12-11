@@ -49,6 +49,8 @@ __all__ = [
     'factors_from_sum',
     'short_vectors',
     'recover_from_polys',
+    'recover_from_vectors',
+    'polys_from_vectors',
     'recover_factors',
     'verify_lattice',
     'gate2_dimension_sweep',
@@ -73,9 +75,9 @@ COPPERSMITH_X0_BOUND = 0.5
 #: max_resultant_degree, and re-check the time budget when you do.
 MAX_PAIR_POLYS = 8
 
-#: Filled by recover_from_polys so an experiment record can say what happened
-#: (paired / cofactors / skipped) instead of only 'no factor'.
-LAST_RECOVERY_STATS = {}
+# Recovery statistics are returned through an optional per-call dict. A module
+# global was removed because two runs in one process silently overwrote each
+# other's diagnostics.
 
 
 def poly_from_vector(vec, monos, X, Y, strict=True):
@@ -364,7 +366,16 @@ def short_vectors(matrix, count=8, delta=0.99, preserve_norm=True):
     rows = [[int(x) for x in row] for row in matrix]
     if not rows:
         return []
-    reduced = backends.reduce_basis(rows, delta=delta)
+    width = len(rows[0])
+    nonzero = [row for row in rows if any(row)]
+    zeros = len(rows) - len(nonzero)
+    if nonzero:
+        reduced = backends.reduce_basis(nonzero, delta=delta)
+    else:
+        reduced = []
+    # Preserve zero rows as explicit degeneracy evidence. Callers count them in
+    # diagnostics; silently dropping them would hide a malformed basis.
+    reduced = list(reduced) + [[0] * width for _ in range(zeros)]
     if preserve_norm:
         reduced = sorted(reduced, key=lambda v: _norm2(v))
     return [list(v) for v in reduced[:max(0, int(count))]]
@@ -385,7 +396,8 @@ def _degree_x(h):
     return len(_coeffs_in_x(h)) - 1
 
 
-def recover_from_polys(polys, instance, max_pairs=32, max_resultant_degree=96):
+def recover_from_polys(polys, instance, max_pairs=32,
+                       max_resultant_degree=96, stats=None):
     """Factor N from polynomials that share the secret root (k, p+q).
 
     `polys` is a list of {(i, j): int}. Pairs are tried cheapest-first:
@@ -417,10 +429,23 @@ def recover_from_polys(polys, instance, max_pairs=32, max_resultant_degree=96):
             raise TypeError('polys must be dicts {(i, j): coeff}')
         cleaned.append({k: int(c) for k, c in h.items() if c})
     cleaned = [h for h in cleaned if h]
+    state = {"polys": len(cleaned), "pairs_tried": 0, "pairs_skipped_cost": 0,
+             "route": "none", "factors": None}
+    if stats is not None:
+        stats.clear()
+        stats.update(state)
+
+    def finish(result, route):
+        state["route"] = route
+        state["factors"] = result
+        if stats is not None:
+            stats.update(state)
+        return result
+
     if len(cleaned) < 2:
         # A single polynomial carries no resultant, and it does not pin y0 by
         # itself; refuse instead of pretending otherwise.
-        return None
+        return finish(None, "too-few-polys")
 
     info = []
     for h in cleaned:
@@ -446,11 +471,13 @@ def recover_from_polys(polys, instance, max_pairs=32, max_resultant_degree=96):
         if tried >= max_pairs:
             break
         if cost > max_resultant_degree:
+            state["pairs_skipped_cost"] += 1
             continue
         tried += 1
+        state["pairs_tried"] = tried
         found = _via_resultant(cleaned[a], cleaned[b], instance)
         if found is not None:
-            return found
+            return finish(found, "resultant_x")
 
     # Phase 2 -- every pair was singular. This is the *common* case for a real
     # LLL basis: the short vectors are all multiples of one polynomial, so each
@@ -459,10 +486,10 @@ def recover_from_polys(polys, instance, max_pairs=32, max_resultant_degree=96):
     # the shared factor is a perfect square (alpha*x*y - beta*x - alpha)^2.
     # Divide the common factor out first, then redo the resultant on the
     # cofactors.
-    found = _via_common_factor_split(cleaned, instance)
+    found = _via_common_factor_split(cleaned, instance, stats=state)
     if found is not None:
-        return found
-    return None
+        return finish(found, "common_factor")
+    return finish(None, "none")
 
 
 def _via_resultant(h1, h2, instance):
@@ -473,17 +500,20 @@ def _via_resultant(h1, h2, instance):
         found = factors_from_sum(instance, y0)
         if found is not None:
             return found
-    # Cross-check with the OTHER elimination order: Res_y(h1, h2) is a
-    # polynomial in x whose roots include the secret k. A pair that passes both
-    # is not a sign convention artefact.
-    return _via_resultant_y(h1, h2, instance)
+    # NOTE: Res_y roots are candidates for k, not for p or q. Treating a root
+    # that happens to divide N as a factor is not a mathematical recovery path,
+    # so it is not invoked automatically here. It remains available only through
+    # the explicitly named helper below for diagnostics.
+    return None
 
 
-def _via_resultant_y(h1, h2, instance):
-    """Res_y(h1, h2) -> integer roots are candidate k; then N % k gives the rest.
+def _direct_factor_candidate_from_res_y(h1, h2, instance):
+    """Diagnostic only: test Res_y integer roots directly as divisors of N.
 
-    Uses the symmetric transpose of the same Sylvester construction, so it is
-    an independent check of the x-elimination, not a repeat of it.
+    The roots of Res_y are x-coordinates (normally the secret k), not factors of
+    N. A root that divides N is a surprising direct candidate, not an independent
+    verification of the x-elimination. This helper is deliberately not part of
+    the default recovery path.
     """
     coeffs = resultant_wrt_y(h1, h2)
     if not coeffs:
@@ -536,7 +566,7 @@ def _poly_from_sympy(g, x, y):
     return out
 
 
-def _via_common_factor_split(polys, instance):
+def _via_common_factor_split(polys, instance, stats=None):
     """Divide the shared factor out of every polynomial, then redo resultants.
 
     A real LLL basis often returns many multiples of one short polynomial; each
@@ -567,9 +597,9 @@ def _via_common_factor_split(polys, instance):
             # nothing' are different failures, and only the count tells them apart.
             skipped += 1
             continue
-    LAST_RECOVERY_STATS.update(polys=len(polys),
-                               paired=min(len(polys), MAX_PAIR_POLYS),
-                               cofactors=len(cof), skipped=skipped)
+    if stats is not None:
+        stats.update(paired=min(len(polys), MAX_PAIR_POLYS),
+                     cofactors=len(cof), skipped=skipped)
     cof = [c for c in cof if c]
     if len(cof) < 2:
         # Only one cofactor: fall back to reading y0 straight off the common
@@ -745,38 +775,11 @@ def _y0_from_alpha_beta(instance, alpha, beta):
     return factors_from_sum(instance, y0)
 
 
-def recover_factors(instance, matrix, monos, secret=None, count=8,
-                    delta=0.99, attempts=3):
-    """Full pipeline: reduce the lattice, take short vectors, recover (p, q).
-
-    `matrix` / `monos` must be the pair returned by `model.build_matrix`.
-    Uses the first `count` short vectors, retrying with the `attempts` most
-    promising non-zero polys when the first pass fails. Returns (p, q) or None.
-
-    `secret` is optional ground truth (diag['k'], diag['p+q']); when given,
-    the returned factors are checked to be a true split of N and a mismatch is
-    a hard AssertionError -- a verifier that silently returns wrong factors is
-    worse than no verifier.
-    """
-    polys, diag = _short_polys(instance, matrix, monos, count=count, delta=delta)
-    result = recover_from_polys(polys[:max(2, attempts + 1)], instance)
-    if result is None and len(polys) > max(2, attempts + 1):
-        result = recover_from_polys(polys, instance)
-    if result is not None and secret is not None:
-        p, q = result
-        assert p * q == instance.N, 'recovered factors do not split N'
-        if 'p' in secret and 'q' in secret:
-            assert {p, q} == {secret['p'], secret['q']}, (
-                'recovered %d, %d != secret factors' % (p, q))
-    return result
-
-
-def _short_polys(instance, matrix, monos, count=8, delta=0.99):
-    """Short vectors -> (list of polynomials, diagnostics dict)."""
-    vecs = short_vectors(matrix, count=count, delta=delta)
+def _polys_from_vectors(instance, vectors, monos):
+    """Convert reduced vectors to polynomials, reporting skipped rows."""
     polys, skipped = [], 0
-    for v in vecs:
-        if all(c == 0 for c in v):
+    for v in vectors:
+        if all(int(c) == 0 for c in v):
             skipped += 1
             continue
         try:
@@ -785,28 +788,90 @@ def _short_polys(instance, matrix, monos, count=8, delta=0.99):
             # Not on the scaled lattice (wrong X/Y, or a caller mixing
             # matrices); skip it rather than aborting the whole attempt.
             skipped += 1
-    diag = {'n_vectors': len(vecs), 'n_polys': len(polys), 'skipped': skipped}
-    return polys, diag
+    return polys, {'n_vectors': len(vectors), 'n_polys': len(polys),
+                   'skipped': skipped}
 
 
-def verify_lattice(instance, matrix, monos, secret=None, count=8, delta=0.99):
-    """recover_factors plus the diagnostics the experiment record needs.
+def polys_from_vectors(instance, vectors, monos):
+    """Public wrapper: reduced vectors -> (polynomials, diagnostics)."""
+    return _polys_from_vectors(instance, vectors, monos)
 
-    Returns {'ok', 'factors', 'polys', 'diag', 'root_checks'} where
-    root_checks lists, per short polynomial, whether it evaluates to zero at
-    the secret root (only possible when `secret` carries (k, p+q)).
+
+def _check_secret(instance, result, secret):
+    """Final database-style check: a reported split must really factor N."""
+    if result is None:
+        return
+    p, q = result
+    assert p * q == instance.N, 'recovered factors do not split N'
+    if secret is not None and 'p' in secret and 'q' in secret:
+        assert {p, q} == {secret['p'], secret['q']}, (
+            'recovered %d, %d != secret factors' % (p, q))
+
+
+def _recover_polys_with_attempts(polys, instance, attempts=3):
+    """Try the most promising polys first, then the full list; return stats."""
+    first = polys[:max(2, attempts + 1)]
+    st = {}
+    result = recover_from_polys(first, instance, stats=st)
+    if result is None and len(polys) > len(first):
+        result = recover_from_polys(polys, instance, stats=st)
+    return result, st
+
+
+def recover_from_vectors(instance, vectors, monos, secret=None, attempts=3,
+                         stats=None):
+    """Recover factors from already-reduced vectors (no second LLL call)."""
+    polys, diag = _polys_from_vectors(instance, vectors, monos)
+    result, rec_stats = _recover_polys_with_attempts(polys, instance, attempts)
+    _check_secret(instance, result, secret)
+    if stats is not None:
+        stats.update(diag)
+        stats.update(rec_stats)
+        stats['polys'] = len(polys)
+    return result
+
+
+def recover_factors(instance, matrix, monos, secret=None, count=8,
+                    delta=0.99, attempts=3, stats=None):
+    """Full pipeline: reduce once, convert once, recover (p, q).
+
+    `matrix` / `monos` must be the pair returned by `model.build_matrix`.
+    `stats`, when supplied, receives per-run conversion and recovery counters.
     """
-    polys, diag = _short_polys(instance, matrix, monos, count=count, delta=delta)
-    factors = recover_factors(instance, matrix, monos, secret=secret,
-                              count=count, delta=delta)
+    vectors = short_vectors(matrix, count=count, delta=delta)
+    return recover_from_vectors(instance, vectors, monos, secret=secret,
+                                attempts=attempts, stats=stats)
+
+
+def _short_polys(instance, matrix, monos, count=8, delta=0.99):
+    """Short vectors -> (list of polynomials, diagnostics dict)."""
+    vecs = short_vectors(matrix, count=count, delta=delta)
+    return _polys_from_vectors(instance, vecs, monos)
+
+
+def verify_lattice(instance, matrix, monos, secret=None, count=8, delta=0.99,
+                   attempts=3):
+    """Reduce once and return the rows plus recovery diagnostics.
+
+    Returns {'ok', 'factors', 'polys', 'diag', 'root_checks', 'vectors'}.
+    The same reduced vectors feed polynomial conversion and recovery; no second
+    LLL call is made.
+    """
+    vectors = short_vectors(matrix, count=count, delta=delta)
+    polys, diag = _polys_from_vectors(instance, vectors, monos)
+    factors, rec_stats = _recover_polys_with_attempts(
+        polys, instance, attempts=attempts)
+    _check_secret(instance, factors, secret)
+    diag.update(rec_stats)
+    diag['polys'] = len(polys)
     checks = []
     if secret and 'k' in secret and 'sum' in secret:
         x0, y0 = secret['k'], secret['sum']
         checks = [check_integer_root(h, x0, y0) for h in polys]
     diag['roots_verified'] = sum(checks)
-    diag['polys'] = len(polys)
     return {'ok': factors is not None, 'factors': factors,
-            'polys': polys, 'diag': diag, 'root_checks': checks}
+            'polys': polys, 'diag': diag, 'root_checks': checks,
+            'vectors': vectors}
 
 
 # ---------------------------------------------------------------------------

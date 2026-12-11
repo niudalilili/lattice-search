@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lattice-search"
-version = "0.1.0"
-description = "Construction search for RSA small-private-exponent attacks (Coppersmith / Boneh-Durfee)"
+version = "0.2.0"
+description = "Reproducible experiments for RSA small-private-exponent lattice attacks (correctness-repair release)"
 readme = "README.md"
 requires-python = ">=3.11"
 authors = [{ name = "niudalilili" }]

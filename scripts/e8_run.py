@@ -1,4 +1,11 @@
-"""E8-b runner: one grid point per child process, hard cap, incremental jsonl.
+"""DEPRECATED historical E8-b runner.
+
+New information-delta release experiments must use:
+    python scripts/run_v4.py --suite info
+which writes schema-v2 records under notes/release/v4/.
+This file is retained only to reproduce the old e8_b.jsonl history.
+
+E8-b runner: one grid point per child process, hard cap, incremental jsonl.
 
 `python scripts/e8_run.py --scenario A --dy 0 8 16 32 --delta 0.24 0.25 0.26 ...`
 

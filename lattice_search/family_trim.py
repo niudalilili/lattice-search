@@ -1,43 +1,23 @@
-"""BD 1999 sub-lattice trimming ("removing unhelpful polynomials").
+"""Lane-trimming experiment for the custom BD shift family.
 
-Boneh-Durfee 1999 build a larger shift set and then DROP some of the x-shifts;
-that is what turns their analysis into 1 - 1/sqrt(2).  This module gives the
-lattice that knob, and MEASURES what it buys (spoiler: nothing here).
-
-Shift set (identical convention to family_bd.gen_bd: both blocks carry
-e^(m-k), so every row is a multiple of e^m at the true root):
+Shift set (same convention as family_bd.gen_bd):
 
     x-shift  (k, i)  x^i f^k e^(m-k),  0 <= i <= m-k
     y-shift  (k, j)  y^j f^k e^(m-k),  1 <= j <= t
 
-Pivot map (the diagonal of family_bd / bd_det, not a geometric guess):
+Trimming keeps rows whose pivot height is at or above a threshold.
 
-    x row (k, i)  ->  monomial (i+k, k)   height K = i+k
-    y row (k, j)  ->  monomial (k, j+k)   height K = j+k
+**Corrected status (2026-12-11).** Earlier versions concluded that every
+trim was "not a lattice basis" because rows < columns. That was wrong: a
+rectangular full-row-rank table is a valid low-rank lattice with Gram
+covolume sqrt(det(M M^T)). Modern measurements classify real trims as
+``rect_full_row_rank``; whether a trim improves an attack is an open
+experimental question, not a structural impossibility.
 
-Trimming rule: keep an x-shift only when its height K is at or above the
-height of the s-th surviving lane (drop the top 1 - s of the ladder); the
-same for the y rows with s_y.  s = 1 is the untrimmed family.
+This module now only generates the rows and reports shape. Evaluation belongs
+to `lattice.analyze_basis`, `ilp.search_rank_selection` and G3.
 
-WHY EVERY TRIM IS DEAD ON ARRIVAL (measured in tests/test_family_trim.py)
----------------------------------------------------------------------------
-A row may only be dropped if its pivot monomial stops being a column, and a
-column stops existing only when no kept row reaches it.  For this family
-those are the same condition:
-
-  * a kept row of height K1 > K always contains a monomial of height K
-    (x^K1 carries (N+1)^(K1-K) copies of x^K, and by symmetry the same
-    holds for the y side), so column K can only vanish when every row of
-    height >= K is gone;
-  * deleting a single row of height K leaves column K populated by the
-    higher rows -> rows < cols -> not a lattice basis.
-
-So the only trim that keeps rows == cols is "drop a whole top lane", which
-is exactly the t = 0 family; with t >= 1 and s < 1 the trimmed set is always
-wide (rows < cols).  That is the structural reason the sub-lattice knob
-cannot move the boundary, and it is asserted in the tests.
-
-API (identical to family_lin so both can be crossed in one loop):
+API:
 
     gen(N, e, m, t, s=1.0, s_y=None, **_) -> list[Shift]
     trim_info(m, t, s=1.0, s_y=None)      -> dict
@@ -146,10 +126,12 @@ def gen_square_only(N, e, m, t, s=1.0, s_y=None, X=None, Y=None):
 
 
 def drops_are_impossible(m, t):
-    """For every lane K: is it still reached by a row of greater height?
+    """Diagnostic name retained for compatibility; it proves nothing.
 
-    All True means no single-row drop can be balanced by dropping a column,
-    so every proper trim of the untrimmed family is wide, not square.
+    Returns, per lane, whether a higher row also reaches that lane. This says
+    whether a row can be dropped while keeping the *same columns*; it does NOT
+    show that no rectangular basis or different column choice exists. Use
+    ``search_rank_selection`` for the actual search.
     """
     out = []
     for K in range(m + 1):

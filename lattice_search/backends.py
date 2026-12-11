@@ -36,7 +36,20 @@ def available_backends():
 
 
 def reduce_basis(M, delta=0.99, prefer='auto'):
-    """Return the reduced basis as a list of integer rows."""
+    """Return the reduced basis as a list of integer rows.
+
+    Rectangular full-row-rank bases (rows < columns) are supported. Dependency
+    is detected lazily by the backend; callers that need a classification should
+    use :func:`lattice.analyze_basis` first.
+    """
+    if not M:
+        return []
+    cols = len(M[0])
+    if any(len(row) != cols for row in M):
+        raise ValueError('ragged matrix')
+    if len(M) > cols:
+        raise ValueError(
+            f'{len(M)} rows cannot be a row basis in R^{cols}: rows > columns')
     if prefer in ('auto', 'flint') and flint_available():
         from flint import fmpz_mat
         A = fmpz_mat([[int(x) for x in row] for row in M])

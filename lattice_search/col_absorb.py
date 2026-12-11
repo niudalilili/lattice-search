@@ -13,16 +13,14 @@ Equivalent test used here (exact, no linear algebra on Q):
 because c is a combination of the others exactly when removing it does not
 lower the column rank.  FLINT SNF/rank makes this millisecond-scale.
 
-Result (512-bit, delta in {0.20, 0.26, 0.267}, m = 3..5, t = 1..2):
+Historical result (512-bit, selected deltas/m/t): no column of the then-tested
+square matrix was removable. That is a statement about one column basis, not
+about every sub-lattice.
 
-    NO column is removable, at any delta.  The basis is already a basis: all
-    dim columns are independent, so "absorbing" a column would have to be
-    paid by losing a row, i.e. it is the same non-starter as family_trim.
-
-This is the column-side counterpart of family_trim.drops_are_impossible: rows
-cannot be dropped (columns are still reached by higher rows) and columns
-cannot be dropped (they are all independent).  The BD shift set as built is
-already a minimal square basis; there is no legal sub-lattice left to take.
+The previous conclusion "no legal sub-lattice left" is withdrawn: a
+rectangular full-row-rank basis is a valid low-rank lattice. Column
+elimination can be compared with row selection at a fixed target rank via
+``ilp.search_rank_selection``; cross-rank margins are not comparable.
 """
 from __future__ import annotations
 

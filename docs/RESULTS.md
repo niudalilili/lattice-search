@@ -1,5 +1,8 @@
 # RESULTS —— RSA 小根攻击（Coppersmith / Boneh–Durfee）构造搜索：第一批实测结果
 
+> **历史文档（2026-12-11 标注）**：以下为原始实验记录，部分结构性结论已撤回。
+> 当前结论状态见 [`CLAIMS.md`](CLAIMS.md)，整改方案见 [`修复施工文档-v4.md`](修复施工文档-v4.md)。
+
 > 状态 2026-12-08 10:55 +08:00｜全仓 340 tests OK（1 expected failure）｜commit `fd183e0`
 >
 > **本文档只报告实测。每个数字都标注它来自 `notes/*.jsonl` 的哪一行**（id 或行号）。

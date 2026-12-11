@@ -1,5 +1,10 @@
 # E8：信息 → δ 相图（RQ3 主体）
 
+> **2026-12-11 更新**：精确点 `delta=0.2929`（512-bit、`m=4,t=1`、5 seeds）已重跑：
+> 20 bit 为 3/5，24/25/26/32 bit 均为 5/5。因此“24 bit 足够”是 L2 观察，
+> “24 是最小值”未证明。新数据见 `notes/release/v4/info_delta.jsonl`。
+> 以下为历史记录。
+
 > 实测 2026-12-08｜512-bit｜`lattice_search/partial.py`｜`tests/test_partial.py` 13/13 绿
 > 数据：`notes/info_delta.jsonl`（每行可追溯）｜`notes/e8_probe.jsonl` 为**无效旧探针**，见 §1
 

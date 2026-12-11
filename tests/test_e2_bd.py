@@ -31,7 +31,9 @@ from repro import e2_bd  # noqa: E402
 from lattice_search import experiment, shift as shift_mod  # noqa: E402
 
 JSON_KEYS = ['family', 'm', 't', 'bits', 'delta', 'dim', 'margin',
-             'reduce_seconds', 'recovered', 'p_bits', 'q_bits']
+             'reduce_seconds', 'instance_seconds', 'build_seconds',
+             'verify_seconds', 'wall_seconds', 'lll_calls', 'n_polys',
+             'recovered', 'p_bits', 'q_bits']
 
 
 def _run_cli(argv):
@@ -81,6 +83,16 @@ class TestSingleRun(unittest.TestCase):
             self.assertIsInstance(payload['margin'], float)
         if payload['reduce_seconds'] is not None:
             self.assertGreaterEqual(payload['reduce_seconds'], 0.0)
+        self.assertIn(payload['lll_calls'], (0, 1))
+        self.assertGreaterEqual(payload['wall_seconds'], 0.0)
+
+    def test_reduce_once_contract(self):
+        payload = json.loads(self.out.strip().splitlines()[0])
+        self.assertEqual(payload['lll_calls'], 1)
+        self.assertLessEqual(payload['wall_seconds'] + 1e-9,
+                             payload['instance_seconds'] + payload['build_seconds']
+                             + payload['reduce_seconds'] + payload['verify_seconds']
+                             + 1.0)
 
     def test_recovered_factors_are_consistent_when_present(self):
         payload = json.loads(self.out.strip().splitlines()[0])
@@ -120,6 +132,20 @@ class TestMarginReporting(unittest.TestCase):
 
     def test_condition_failed_constant_is_the_agreed_string(self):
         self.assertEqual(e2_bd.CONDITION_FAILED, '条件不满足，预期失败')
+
+    def test_single_run_is_no_record_unless_opted_in(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, 'records.jsonl')
+            argv = ['--family', 'bd_sublattice', '--bits', '256',
+                    '--delta', '0.45', '--m', '2', '--t', '1', '--seed', '3',
+                    '--notes', path]
+            code, _out, _err = _run_cli(argv)
+            self.assertEqual(code, 0)
+            self.assertFalse(os.path.exists(path))
+            code, _out, _err = _run_cli(argv + ['--record'])
+            self.assertEqual(code, 0)
+            self.assertTrue(os.path.exists(path))
+            self.assertEqual(len(experiment.load(path)), 1)
 
 
 @unittest.skipUnless('bd_sublattice' in shift_mod.FAMILIES,

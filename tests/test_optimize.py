@@ -519,26 +519,23 @@ class TestRealishIntegration(unittest.TestCase):
             score(inst, over)
 
 
-class TestNonSquareRejected(unittest.TestCase):
-    """The framework's most dangerous silent failure, pinned as a test."""
+class TestRankDeficiencyRejected(unittest.TestCase):
+    """Rectangular full-rank is legal; rank deficiency is the real failure."""
 
     def _instance(self):
         from lattice_search.model import Instance
         N, e = 101 * 103, 1031
         return Instance(N=N, e=e, delta=0.25, X=1024, Y=2 * 203 + 1)
 
-    def test_score_refuses_rectangular_shift_set(self):
-        try:
-            from lattice_search.model import Shift, score
-        except ImportError as exc:                    # pragma: no cover
-            self.skipTest(str(exc))
+    def test_score_refuses_rank_deficient_shift_set(self):
+        from lattice_search.model import RankDeficientBasisError, Shift, score
         inst = self._instance()
-        # 3 rows over 2 monomials (x, 1) -> not a basis
+        # 3 rows over 2 monomials, rank 2: genuinely dependent.
         shifts = [Shift(poly={(1, 0): 1}), Shift(poly={(0, 0): 1}),
                   Shift(poly={(1, 0): 2, (0, 0): 1})]
-        with self.assertRaises(ValueError) as ctx:
+        with self.assertRaises(RankDeficientBasisError) as ctx:
             score(inst, shifts)
-        self.assertIn("not a lattice basis", str(ctx.exception))
+        self.assertIn("rank deficient", str(ctx.exception))
 
     def test_log2_abs_det_refuses_rectangular_matrix(self):
         from lattice_search.lattice import log2_abs_det

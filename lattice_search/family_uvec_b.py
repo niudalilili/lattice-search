@@ -26,11 +26,11 @@ and reports the determinant rate of that pivot map:
                            and ~ N at the working point delta ~ 1/2)
     log2 x = delta*log2 N,   log2 y = log2(4*sqrt(N)),   log2 e = log2 N
 
-CAVEAT -- why this module does not hand back a lattice: model.Shift is a
-bivariate (x, y) polynomial and model.build_matrix unpacks (i, j) pairs, so a
-three-variable (u, x, y) base cannot be expressed in that contract.  Rather
-than silently projecting the u-coordinate onto x (which changes the lattice),
-this module exposes the analysis and says so, see cannot_be_built.
+CAVEAT -- model.Shift is bivariate, so this module cannot hand a (u,x,y)
+matrix to the old model-building path. The actual three-variable construction
+now lives in ``lattice_search.hm_unravelled``; this file remains a historical
+layout analysis. Rectangular full-row-rank matrices there are classified with
+Gram covolume rather than rejected as "not a basis".
 """
 from __future__ import annotations
 
@@ -121,9 +121,8 @@ def compare_with_xy(m, t):
 
 
 cannot_be_built = (
-    "model.Shift / build_matrix are two-variable (x, y) polynomials; a"
-    " three-variable (u, x, y) base is outside that contract, so this"
-    " module analyses the layout instead of returning shifts."
+    "This historical module uses model.Shift's bivariate contract. The"
+    " actual three-variable matrix builder is hm_unravelled.build_matrix."
 )
 def founding_mode(m, t):
     """Split each pivot into y-projected and founding modes.

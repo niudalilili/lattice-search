@@ -12,12 +12,11 @@ solving layer:
 
 Determinant conventions (important, easy to get wrong):
 
-    det(L) is only defined for a *square* lattice. A basis with fewer rows than
-    monomial columns spans a full-rank sublattice, whose determinant is the Gram
-    determinant sqrt(det(M M^T)) -- the number that actually enters the
-    Howgrave-Graham margin. `log2_abs_det` (float LU, lattice.py) and the exact
-    Bareiss route here return -inf for a rectangular matrix, so G1 compares Gram
-    determinants whenever dim != len(monomials), and says so in the result.
+    A rectangular matrix with independent rows is a valid low-rank lattice
+    basis. For rows == columns the determinant is |det(M)|; for rows < columns
+    it is the Gram covolume sqrt(det(M M^T)). Only row-rank deficiency prevents
+    a determinant. `lattice.analyze_basis` is the single classifier used by the
+    gates and by model.score.
 
 Schema (§5, verbatim):
 
@@ -454,20 +453,16 @@ def load_observations(path) -> list:
 def det_tag(rows, monomials) -> str:
     """Which determinant convention applies to this basis.
 
-    "det"           -- square (dim == #monomials): det(L) itself.
-    "gram"          -- full column rank with fewer rows: sqrt(det(M M^T)), the
-                       determinant that actually enters the HH margin.
-    "rank-deficient" -- no determinant exists.
+    Delegates to :func:`lattice.analyze_basis`, so a rectangular matrix whose
+    rows are dependent is correctly classified as rank-deficient instead of
+    being called a Gram determinant merely because ``rows < cols``.
     """
-    n = len(rows)
-    k = len(set(monomials))
-    if k == 0 or n == 0:
+    from . import lattice
+
+    info = lattice.analyze_basis(rows)
+    if not info.usable:
         return "rank-deficient"
-    if n < k:
-        return "gram"
-    if n > k:
-        return "rank-deficient"
-    return "det" if _rank_full(rows) else "rank-deficient"
+    return "det" if info.det_kind == "det" else "gram"
 
 
 def _rank_full(rows) -> bool:

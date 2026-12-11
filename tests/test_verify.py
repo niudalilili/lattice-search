@@ -646,6 +646,32 @@ class TestHighMPowerRecovery(unittest.TestCase):
         self.assertEqual(verify.iroot_exact(big, 5), 10 ** 60)
 
 
+class TestRecoveryStats(unittest.TestCase):
+    def test_stats_are_per_call_not_global(self):
+        inst, secret = instance_mod.gen_rsa(bits=256, delta=0.25, seed=5)
+        from lattice_search import family_bd
+        shifts = family_bd.gen_bd(inst.N, inst.e, m=2, t=1)
+        rows, monos = build_matrix(inst, shifts)
+        first, second = {}, {}
+        verify.recover_factors(inst, rows, monos, count=8, stats=first)
+        verify.recover_factors(inst, rows, monos, count=8, stats=second)
+        self.assertIn('route', first)
+        self.assertIn('pairs_tried', first)
+        self.assertEqual(set(first), set(second))
+        self.assertFalse(hasattr(verify, 'LAST_RECOVERY_STATS'))
+
+    def test_recover_from_vectors_does_not_reduce(self):
+        inst, secret = instance_mod.gen_rsa(bits=256, delta=0.25, seed=5)
+        from lattice_search import family_bd
+        shifts = family_bd.gen_bd(inst.N, inst.e, m=2, t=1)
+        rows, monos = build_matrix(inst, shifts)
+        vectors = verify.short_vectors(rows, count=8)
+        stats = {}
+        got = verify.recover_from_vectors(inst, vectors, monos, stats=stats)
+        self.assertEqual(got, verify.recover_from_polys(
+            verify.polys_from_vectors(inst, vectors, monos)[0], inst))
+
+
 class TestGate2Helper(unittest.TestCase):
     def test_dimension_sweep_passthrough(self):
         rows = verify.gate2_dimension_sweep(lambda d: -float(d), dims=(20, 40))

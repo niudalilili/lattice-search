@@ -1,0 +1,6 @@
+{"variant":"hm_xy_expanded","m":2,"rows":10,"cols":14,"rank":10,"kind":"rect_full_row_rank","det_kind":"gram"}
+{"variant":"hm_xy_expanded","m":3,"rows":20,"cols":28,"rank":20,"kind":"rect_full_row_rank","det_kind":"gram"}
+{"variant":"hm_xy_expanded","m":4,"rows":35,"cols":47,"rank":34,"kind":"rank_deficient","det_kind":"none"}
+{"variant":"hm_uxy_formal","m":1,"rows":5,"cols":6,"rank":5,"kind":"rect_full_row_rank","det_kind":"gram"}
+{"variant":"hm_uxy_formal","m":2,"rows":9,"cols":12,"rank":9,"kind":"rect_full_row_rank","det_kind":"gram"}
+{"variant":"hm_uxy_formal","m":3,"rows":14,"cols":20,"rank":14,"kind":"rect_full_row_rank","det_kind":"gram"}
